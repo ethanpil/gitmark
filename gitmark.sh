@@ -366,6 +366,19 @@ fi
 [ "$N_BIN" -gt 0 ] && add_note "$N_BIN non-text/binary/empty file(s)"
 [ "$N_BUDGET" -gt 0 ] && add_note "$N_BUDGET file(s) dropped to fit MAX_TOKENS=$MAX_TOKENS (largest first)"
 
+print_largest() {  # 10 largest included files (by size on disk)
+    [ -s "$SELECTED" ] || return 0
+    log ""
+    log "${BLD}${CYN}▸ Largest included files${RST}"
+    while IFS= read -r _line; do
+        _f=${_line#* }
+        printf '%s %s\n' "$(wc -c < "$_f" | tr -d ' ')" "$_f"
+    done < "$SELECTED" | sort -rn | head -10 | while IFS= read -r _l; do
+        _b=${_l%% *}; _f=${_l#* }
+        log "   $(printf '%9s' "$(human_size "$_b")")  ${DIM}$(printf "%-11s" "~$(est_tokens "$_f" 0) tok")${RST}  $_f"
+    done
+}
+
 print_report() {
     if [ -n "$EXCLUDED_NOTES" ]; then
         log ""
@@ -381,6 +394,8 @@ if [ "$DRY_RUN" = true ]; then
         t=${line%% *}; f=${line#* }; total=$((total + t))
         log "  ${DIM}•${RST} $f ${DIM}(~$t tokens)${RST}"
     done < "$SELECTED"
+    log ""
+    print_largest
     log ""
     log "${YLW}${BLD}Dry run:${RST} nothing written. ~$total tokens across $(wc -l < "$SELECTED" | tr -d ' ') file(s)."
     print_report
@@ -446,4 +461,5 @@ log ""
 log "${GRN}${BLD}✔ Done${RST} in ${ELAPSED}s"
 log "   ${BLD}Output${RST}   $OUTPUT_FILE ${DIM}($(human_size "$OUT_BYTES"), $N_FILES file(s))${RST}"
 log "   ${BLD}Tokens${RST}   ~${EST_TOKENS} ${DIM}($METHOD; rough estimate)${RST}"
+print_largest
 print_report
