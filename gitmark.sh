@@ -122,6 +122,59 @@ progress_end() {
     WARN_LOG=""; PROG_TOTAL=0
 }
 
+# Names in the default excludes that are directories (everything else without a
+# leading "*." is a file name); used to lay the patterns out in three columns.
+DEFAULT_DIR_NAMES=" .git node_modules dist build .next .nuxt __pycache__ .pytest_cache .venv venv vendor target coverage "
+
+print_default_excludes() {
+    _w=$(tput cols 2>/dev/null); _w=${_w:-${COLUMNS:-80}}
+    [ "$_w" -gt 100 ] && _w=100; [ "$_w" -lt 50 ] && _w=50
+    : > "$WORK/c_ext"; : > "$WORK/c_dir"; : > "$WORK/c_file"
+    {
+        printf '%s\n' ".git"
+        while IFS='|' read -r _label _globs; do printf '%s\n' "$_globs" | tr ',' '\n'; done <<GROUPS
+$DEFAULT_GROUPS
+GROUPS
+    } | while IFS= read -r _g; do
+        case "$_g" in
+            \*.*) printf '%s\n' "${_g#\*}" >> "$WORK/c_ext" ;;
+            *) case "$DEFAULT_DIR_NAMES" in *" $_g "*) printf '%s\n' "$_g" >> "$WORK/c_dir" ;; *) printf '%s\n' "$_g" >> "$WORK/c_file" ;; esac ;;
+        esac
+    done
+    # Pick how many items per row in each column so the table is as short as possible
+    awk -v W="$((_w - 3))" -v B="$BLD" -v R="$RST" -v D="$DIM" -v F1="$WORK/c_ext" -v F2="$WORK/c_dir" -v F3="$WORK/c_file" '
+    function load(f, k,   l) { while ((getline l < f) > 0) { n[k]++; it[k, n[k]] = l; if (length(l) > w[k]) w[k] = length(l) } close(f) }
+    BEGIN {
+        load(F1, 1); load(F2, 2); load(F3, 3)
+        hd[1] = "Extensions"; hd[2] = "Directories"; hd[3] = "Files"
+        for (k = 1; k <= 3; k++) w[k] += 1
+        best = 1e9
+        for (a = 1; a <= 10; a++) for (b = 1; b <= 6; b++) for (c = 1; c <= 4; c++) {
+            w1 = a * w[1]; if (w1 < 11) w1 = 11; w2 = b * w[2]; if (w2 < 12) w2 = 12
+            wid = w1 + w2 + c * w[3] + 4
+            if (wid > W) continue
+            r = int((n[1] + a - 1) / a); r2 = int((n[2] + b - 1) / b); r3 = int((n[3] + c - 1) / c)
+            if (r2 > r) r = r2; if (r3 > r) r = r3
+            if (r < best || (r == best && wid < bw)) { best = r; bw = wid; pa = a; pb = b; pc = c }
+        }
+        if (best == 1e9) { pa = 3; pb = 1; pc = 1; best = int((n[1] + 2) / 3) }
+        cw1 = pa * w[1]; if (cw1 < 11) cw1 = 11; cw2 = pb * w[2]; if (cw2 < 12) cw2 = 12
+        printf "   %s%-*s  %-*s  %s%s\n", B, cw1, hd[1], cw2, hd[2], hd[3], R
+        for (r = 0; r < best; r++) {
+            line = ""
+            for (i = 1; i <= pa; i++) { x = it[1, r * pa + i]; line = line sprintf("%-*s", w[1], x) }
+            line = sprintf("%-*s  ", cw1, line)
+            seg = ""
+            for (i = 1; i <= pb; i++) { x = it[2, r * pb + i]; seg = seg sprintf("%-*s", w[2], x) }
+            line = line sprintf("%-*s  ", cw2, seg)
+            for (i = 1; i <= pc; i++) { x = it[3, r * pc + i]; line = line sprintf("%-*s", w[3], x) }
+            sub(/ +$/, "", line)
+            print "   " line
+        }
+    }'
+    log "   ${DIM}plus the output file and this script. Off: NO_DEFAULT_EXCLUDES=true. Add: EXCLUDE=\"a,b\"${RST}"
+}
+
 print_settings() {
     section "Settings"
     for _v in OUTPUT_FILE MAX_FILESIZE_KB ADD_LINE_NUMBERS COMPACT EXCLUDE INCLUDE MAX_TOKENS \
@@ -139,13 +192,7 @@ print_settings() {
     if [ "$NO_DEFAULT_EXCLUDES" = true ]; then
         log "   ${YLW}disabled${RST} ${DIM}(NO_DEFAULT_EXCLUDES=true; only .git and the output file are skipped)${RST}"
     else
-        log "   ${DIM}always:${RST} .git, the output file, this script"
-        while IFS='|' read -r _label _globs; do
-            log "   ${DIM}${_label}:${RST} $(printf '%s' "$_globs" | sed 's/,/, /g')"
-        done <<GROUPS
-$DEFAULT_GROUPS
-GROUPS
-        log "   ${DIM}(turn off with NO_DEFAULT_EXCLUDES=true; add more with EXCLUDE=\"a,b\")${RST}"
+        [ "$QUIET" = true ] || print_default_excludes
     fi
     log ""
 }

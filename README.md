@@ -10,7 +10,7 @@ It respects your `.gitignore`, filters out "noise" (lockfiles, binaries), and in
 * **Default Excludes:** `node_modules/`, `.git/`, `.wasm`, build/cache folders (`dist`, `build`, `.next`, `__pycache__`, `vendor`, `target`, ...), lockfiles, minified/sourcemap/SVG files, and images/fonts/archives are skipped.
 * **Pretty Terminal UI:** On an interactive terminal you get a banner, colored sections and a live progress bar with spinner, file counter and current file while analyzing and writing. When output is piped or redirected, or with `NO_COLOR=1` / `--quiet`, it falls back to plain text.
 * **Settings Echo:** Each run prints every setting in effect and whether it is a default or was set in that run.
-* **Exclusion Report:** The settings header lists every default exclude pattern. After every run GitMark prints what was excluded and why: counts per category plus the matching files, with fully excluded directories collapsed to their top-level name (e.g. `node_modules/`, `web/dist/`), and oversized/binary/budget drops.
+* **Exclusion Report:** The settings header shows every default exclude pattern in a compact Extensions / Directories / Files table sized to your terminal width. After every run GitMark prints what was excluded and why: counts per category plus the matching files, with fully excluded directories collapsed to their top-level name (e.g. `node_modules/`, `web/dist/`), and oversized/binary/budget drops.
 * **Include / Exclude Globs:** `EXCLUDE="*.test.js,docs"` and `INCLUDE="src,*.md"`.
 * **Token Budget:** `MAX_TOKENS=50000` drops the largest files first until the export fits.
 * **Dry Run:** `--dry-run` shows the files and token estimate without writing anything.

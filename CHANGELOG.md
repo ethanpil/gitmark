@@ -6,7 +6,8 @@ All notable changes to GitMark are documented here. Format based on [Keep a Chan
 
 ### Added
 - Default excludes for `node_modules/`, `.git/`, `.wasm` files, build/cache folders (`dist`, `build`, `.next`, `__pycache__`, `vendor`, `target`, ...), more lockfiles, sourcemaps, and image/font/archive/media files. `NO_DEFAULT_EXCLUDES=true` disables them.
-- The settings header lists every default exclude pattern.
+- The settings header shows every default exclude pattern in a compact Extensions / Directories / Files table sized to the terminal width.
+- The final summary lists the 10 largest included files with sizes and token estimates.
 - End-of-run exclusion report: counts per category plus the matching files, with fully excluded directories collapsed to their top-level name (e.g. `web/dist/node_modules/`).
 - Glob syntax (`*`, `**`, `?`) for `EXCLUDE`, and a new `INCLUDE` option.
 - `MAX_TOKENS` budget (drops the largest files first), `--dry-run`, `--quiet`, `--help`, `--version`.
