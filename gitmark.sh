@@ -4,9 +4,16 @@
 VERSION="1.1.0"
 
 # --- CONFIGURATION (override with environment variables) ---
+# Record which settings were supplied by the caller (before defaults are applied)
+SET_VARS=""
+for _v in OUTPUT_FILE MAX_FILESIZE_KB ADD_LINE_NUMBERS EXCLUDE INCLUDE MAX_TOKENS \
+          NO_DEFAULT_EXCLUDES DRY_RUN QUIET ESTIMATOR COMPACT; do
+    eval "[ -n \"\${$_v:-}\" ]" && SET_VARS="$SET_VARS $_v "
+done
+
 OUTPUT_FILE="${OUTPUT_FILE:-llm_context.md}"
 MAX_FILESIZE_KB="${MAX_FILESIZE_KB:-100}"
-ADD_LINE_NUMBERS="${ADD_LINE_NUMBERS:-true}"
+ADD_LINE_NUMBERS="${ADD_LINE_NUMBERS:-false}"
 EXCLUDE="${EXCLUDE:-}"                       # comma-separated globs to skip
 INCLUDE="${INCLUDE:-}"                       # comma-separated globs; if set, ONLY these are kept
 MAX_TOKENS="${MAX_TOKENS:-}"                 # token budget; largest files are dropped first
@@ -30,7 +37,7 @@ Options:
   -h, --help      Show this help
 
 Environment variables:
-  OUTPUT_FILE=llm_context.md   MAX_FILESIZE_KB=100   ADD_LINE_NUMBERS=true
+  OUTPUT_FILE=llm_context.md   MAX_FILESIZE_KB=100   ADD_LINE_NUMBERS=false
   EXCLUDE=a,b/*.js             INCLUDE=src,*.md      MAX_TOKENS=50000
   NO_DEFAULT_EXCLUDES=false    DRY_RUN=false         QUIET=false
   ESTIMATOR=heuristic|chars    COMPACT=true (false = byte-for-byte file contents)
@@ -43,13 +50,25 @@ for arg in "$@"; do
     case "$arg" in
         -h|--help) usage; exit 0 ;;
         -v|--version) echo "gitmark $VERSION"; exit 0 ;;
-        -n|--dry-run) DRY_RUN=true ;;
-        -q|--quiet) QUIET=true ;;
+        -n|--dry-run) DRY_RUN=true; SET_VARS="$SET_VARS DRY_RUN " ;;
+        -q|--quiet) QUIET=true; SET_VARS="$SET_VARS QUIET " ;;
         *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
     esac
 done
 
 log() { [ "$QUIET" = true ] || printf '%s\n' "$*"; }
+
+print_settings() {
+    log "⚙️  Settings:"
+    for _v in OUTPUT_FILE MAX_FILESIZE_KB ADD_LINE_NUMBERS COMPACT EXCLUDE INCLUDE MAX_TOKENS \
+              NO_DEFAULT_EXCLUDES ESTIMATOR DRY_RUN QUIET; do
+        eval "_val=\$$_v"
+        case "$SET_VARS" in *" $_v "*) _src="set in this run" ;; *) _src="default" ;; esac
+        [ -n "$_val" ] || _val="(none)"
+        log "   $(printf '%-20s' "$_v") $(printf '%-16s' "$_val") [$_src]"
+    done
+    log ""
+}
 
 WORK="$(mktemp -d 2>/dev/null || mktemp -d -t gitmark)" || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -183,6 +202,7 @@ compact_tree() {
 }
 
 # --- FILTER ------------------------------------------------------------------
+print_settings
 log "🚀 Starting export to $OUTPUT_FILE..."
 list_files | sort -u > "$FILE_LIST"
 EXCLUDED_NOTES=""

@@ -8,6 +8,7 @@ It respects your `.gitignore`, filters out "noise" (lockfiles, binaries), and in
 
 * **Git-Aware:** Respects `.gitignore` (via `git ls-files`). Still works without git, using `find` or a pure-POSIX fallback.
 * **Default Excludes:** `node_modules/`, `.git/`, `.wasm`, build/cache folders (`dist`, `build`, `.next`, `__pycache__`, `vendor`, `target`, ...), lockfiles, minified/sourcemap/SVG files, and images/fonts/archives are skipped.
+* **Settings Echo:** Each run prints every setting in effect and whether it is a default or was set in that run.
 * **Exclusion Report:** After every run GitMark prints what was excluded and why (counts per category, oversized and binary files, budget drops).
 * **Include / Exclude Globs:** `EXCLUDE="*.test.js,docs"` and `INCLUDE="src,*.md"`.
 * **Token Budget:** `MAX_TOKENS=50000` drops the largest files first until the export fits.
@@ -42,7 +43,7 @@ You can customize GitMark's behavior by passing environment variables before the
 | --- | --- | --- |
 | **`OUTPUT_FILE`** | `llm_context.md` | Name of the generated markdown file. |
 | **`MAX_FILESIZE_KB`** | `100` | Skip files larger than this (KB). |
-| **`ADD_LINE_NUMBERS`** | `true` | Add line numbers to code blocks. |
+| **`ADD_LINE_NUMBERS`** | `false` | Add line numbers to code blocks (costs roughly 10% more tokens). |
 | **`EXCLUDE`** | *(none)* | Comma-separated globs to exclude, in addition to the defaults. |
 | **`INCLUDE`** | *(none)* | Comma-separated globs; if set, only matching files are kept. |
 | **`MAX_TOKENS`** | *(none)* | Token budget. Largest files are dropped first to fit. |
@@ -66,11 +67,11 @@ curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gi
 
 ```
 
-**2. Disable Line Numbers**
-If you prefer raw code without line numbering (saves tokens).
+**2. Enable Line Numbers**
+Add line numbers for easier referencing in chats (costs extra tokens).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | ADD_LINE_NUMBERS=false sh
+curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | ADD_LINE_NUMBERS=true sh
 
 ```
 
@@ -100,7 +101,7 @@ curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gi
 Customize everything at once.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | OUTPUT_FILE="full_repo.md" MAX_FILESIZE_KB=200 ADD_LINE_NUMBERS=false sh
+curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | OUTPUT_FILE="full_repo.md" MAX_FILESIZE_KB=200 ADD_LINE_NUMBERS=true sh
 
 ```
 
@@ -163,4 +164,4 @@ GitMark prints an **estimated token count** at the end. The default estimator is
 
 It still cannot be exact: Claude's tokenizer is not public, and different models tokenize differently, so expect roughly +/-10-15%. Non-ASCII text is the weakest spot. For exact numbers use your model's own tokenizer or token-counting API.
 
-Tips to cut tokens further: `ADD_LINE_NUMBERS=false` (line numbers add roughly 10% on code), `INCLUDE`/`EXCLUDE` to narrow scope, and `MAX_TOKENS` to enforce a budget.
+Tips to cut tokens further: keep `ADD_LINE_NUMBERS` off (the default; line numbers add roughly 10% on code), `INCLUDE`/`EXCLUDE` to narrow scope, and `MAX_TOKENS` to enforce a budget.
