@@ -310,27 +310,41 @@ is_text() {
 # tokenizer on ~2,700 real source/doc files (mean error ~5%, vs ~16% for chars/4).
 # Claude's tokenizer is not public, so treat the number as +/- 10-15%.
 # chars: bytes/4.
-est_tokens() { # $1=file  $2=extra tokens per line (line numbers)
+EST_AWK='
+function flush() {
+    n = 0.0893*lines + 0.9038*indent + 0.7275*aruns + 0.0767*letters + 0.0406*up \
+      + 1.1969*druns + 0.3834*digits + 0.2666*us + 0.6953*wsr + 0.4867*na + 0.3234*punct + ln*lines
+    printf "%d %s\n", n + 0.5, cur
+    lines = indent = aruns = letters = up = druns = digits = us = wsr = na = punct = 0
+}
+FNR == 1 && NR > 1 { flush() }
+{
+    cur = FILENAME; lines++; s = $0
+    if (s ~ /^[ \t]+[^ \t]/) indent++
+    t = s; aruns += gsub(/[A-Za-z]+/, "", t); letters += length(s) - length(t)
+    t2 = s; up += gsub(/[A-Z]/, "", t2)
+    u = t; druns += gsub(/[0-9]+/, "", u); digits += length(t) - length(u)
+    v = u; us += gsub(/_/, "", v)
+    w = v; wsr += gsub(/[ \t]+/, "", w)
+    x = w; na += gsub(/[\200-\377]/, "", x)
+    punct += length(x)
+}
+END { if (NR > 0) flush() }'
+
+# est_tokens FILE [EXTRA_PER_LINE] -> prints one number
+est_tokens() {
     if [ "$ESTIMATOR" = chars ]; then
         echo $(( $(wc -c < "$1") / 4 ))
     else
-        LC_ALL=C awk -v ln="${2:-0}" '{
-            lines++; s=$0
-            if (s ~ /^[ \t]+[^ \t]/) indent++
-            t=s; aruns+=gsub(/[A-Za-z]+/,"",t); letters+=length(s)-length(t)
-            t2=s; up+=gsub(/[A-Z]/,"",t2)
-            u=t; druns+=gsub(/[0-9]+/,"",u); digits+=length(t)-length(u)
-            v=u; us+=gsub(/_/,"",v)
-            w=v; wsr+=gsub(/[ \t]+/,"",w)
-            x=w; na+=gsub(/[\200-\377]/,"",x)
-            punct+=length(x)
-        } END {
-            n = 0.0893*lines + 0.9038*indent + 0.7275*aruns + 0.0767*letters + 0.0406*up \
-              + 1.1969*druns + 0.3834*digits + 0.2666*us + 0.6953*wsr + 0.4867*na + 0.3234*punct \
-              + ln*lines
-            printf "%d\n", n + 0.5 }' "$1"
+        _o=$(LC_ALL=C awk -v ln="${2:-0}" "$EST_AWK" "./$1"); echo "${_o%% *}"
     fi
 }
+
+# Batch helpers: process many files per process instead of one process per file.
+HAVE_XARGS0=false
+printf 'a\0b\0' | xargs -0 echo >/dev/null 2>&1 && HAVE_XARGS0=true
+# nul_list FILE: print the list with "./" prefixed, NUL-separated
+nul_list() { sed 's|^|./|' "$1" | tr '\n' '\0'; }
 
 # Print a file's content as it will appear in the output (lossless clean-up when COMPACT=true)
 emit_content() {
@@ -404,19 +418,52 @@ LN_COST=0; [ "$ADD_LINE_NUMBERS" = true ] && LN_COST=1.5
 NEED_TOKENS=false; { [ "$DRY_RUN" = true ] || [ -n "$MAX_TOKENS" ]; } && NEED_TOKENS=true
 
 section "Analyzing"
-progress_start "Analyzing" "$(wc -l < "$FILTERED" | tr -d ' ')"
+EXIST="$WORK/exist"; : > "$EXIST"
+while IFS= read -r _f; do [ -f "$_f" ] && printf '%s\n' "$_f"; done < "$FILTERED" > "$EXIST"
+N_EXIST=$(wc -l < "$EXIST" | tr -d ' ')
+
+# Fast path: one wc and one file(1) process for all files (falls back to per-file)
+BATCH=false
+if [ "$HAVE_XARGS0" = true ] && command -v file >/dev/null 2>&1 && [ "$N_EXIST" -gt 0 ]; then
+    nul_list "$EXIST" | xargs -0 -n 200 sh -c 'wc -c "$@" /dev/null' sh 2>/dev/null \
+        | grep -E '^ *[0-9]+ \./' > "$WORK/sizes"
+    sed 's|^|./|' "$EXIST" | file -b --mime-type -f - > "$WORK/mimes" 2>/dev/null
+    if [ "$(wc -l < "$WORK/sizes" | tr -d ' ')" = "$N_EXIST" ] && [ "$(wc -l < "$WORK/mimes" | tr -d ' ')" = "$N_EXIST" ]; then
+        BATCH=true; exec 3< "$WORK/sizes" 4< "$WORK/mimes"
+    fi
+fi
+
+progress_start "Analyzing" "$N_EXIST"
 while IFS= read -r file; do
     progress_tick "$file"
-    [ -f "$file" ] || continue
-    size=$(wc -c < "$file")
+    if [ "$BATCH" = true ]; then
+        read -r size _n <&3; read -r mime <&4
+        case "$mime" in *text*|*json*|*xml*|*javascript*|*x-sh*|*yaml*|*toml*) _istext=true ;; *) _istext=false ;; esac
+    else
+        size=$(wc -c < "$file"); _istext=false; is_text "$file" && _istext=true
+    fi
     if [ "$size" -gt "$MAX_BYTES" ]; then
         fit_tail "$file" $((TW - 36)); warn "Skipping large file: $FIT ($((size / 1024))KB)"; N_LARGE=$((N_LARGE + 1)); continue
     fi
-    if ! is_text "$file"; then N_BIN=$((N_BIN + 1)); continue; fi
-    tok=0; [ "$NEED_TOKENS" = true ] && tok=$(est_tokens "$file" "$LN_COST")
-    printf '%s %s\n' "$tok" "$file" >> "$CAND"
-done < "$FILTERED"
+    if [ "$_istext" != true ]; then N_BIN=$((N_BIN + 1)); continue; fi
+    printf '0 %s\n' "$file" >> "$CAND"
+done < "$EXIST"
+[ "$BATCH" = true ] && exec 3<&- 4<&-
 progress_end
+
+# Token estimates for the candidates (only needed for --dry-run / MAX_TOKENS)
+if [ "$NEED_TOKENS" = true ] && [ -s "$CAND" ]; then
+    sed 's/^[0-9]* //' "$CAND" > "$WORK/cand_files"
+    if [ "$HAVE_XARGS0" = true ] && [ "$ESTIMATOR" != chars ]; then
+        nul_list "$WORK/cand_files" | LC_ALL=C xargs -0 awk -v ln="$LN_COST" "$EST_AWK" \
+            | sed 's|^\([0-9]*\) \./|\1 |' > "$WORK/cand_tok"
+    fi
+    if [ "$(wc -l < "$WORK/cand_tok" 2>/dev/null | tr -d ' ')" != "$(wc -l < "$CAND" | tr -d ' ')" ]; then
+        : > "$WORK/cand_tok"
+        while IFS= read -r _f; do printf '%s %s\n' "$(est_tokens "$_f" "$LN_COST")" "$_f"; done < "$WORK/cand_files" > "$WORK/cand_tok"
+    fi
+    cp "$WORK/cand_tok" "$CAND"
+fi
 
 cp "$CAND" "$SELECTED"
 if [ -n "$MAX_TOKENS" ]; then
@@ -434,10 +481,13 @@ print_largest() {  # 10 largest included files (by size on disk)
     [ -s "$SELECTED" ] || return 0
     log ""
     log "${BLD}${CYN}▸ Largest included files${RST}"
-    while IFS= read -r _line; do
-        _f=${_line#* }
-        printf '%s %s\n' "$(wc -c < "$_f" | tr -d ' ')" "$_f"
-    done < "$SELECTED" | sort -rn | head -10 | while IFS= read -r _l; do
+    sed 's/^[0-9]* //' "$SELECTED" > "$WORK/lg_files"
+    if [ "$HAVE_XARGS0" = true ]; then
+        nul_list "$WORK/lg_files" | xargs -0 -n 200 sh -c 'wc -c "$@" /dev/null' sh 2>/dev/null \
+            | grep -E '^ *[0-9]+ \./' | sed 's|^ *\([0-9]*\) \./|\1 |'
+    else
+        while IFS= read -r _f; do printf '%s %s\n' "$(wc -c < "$_f" | tr -d ' ')" "$_f"; done < "$WORK/lg_files"
+    fi | sort -rn | head -10 | while IFS= read -r _l; do
         _b=${_l%% *}; _f=${_l#* }
         fit_tail "$_f" $((TW - 27))
         log "   $(printf '%9s' "$(human_size "$_b")")  ${DIM}$(printf "%-11s" "~$(est_tokens "$_f" 0) tok")${RST}  $FIT"
@@ -495,39 +545,50 @@ fi
     echo ""
 } > "$OUTPUT_FILE"
 
-SEEN="$WORK/seen"; : > "$SEEN"; N_DUP=0
+# Duplicate detection: one cksum process for all selected files, aligned with SELECTED
+DUPCOL="$WORK/dupcol"; : > "$DUPCOL"
+N_DUP=0
+if [ "$COMPACT" = true ] && [ -s "$SELECTED" ]; then
+    sed 's/^[0-9]* //' "$SELECTED" > "$WORK/sel_files"
+    if [ "$HAVE_XARGS0" = true ]; then
+        nul_list "$WORK/sel_files" | xargs -0 cksum 2>/dev/null > "$WORK/sums"
+    else
+        while IFS= read -r _f; do cksum "./$_f"; done < "$WORK/sel_files" > "$WORK/sums" 2>/dev/null
+    fi
+    awk 'NR == FNR { n = $0; sub(/^[0-9]+ [0-9]+ \.\//, "", n); key[n] = $1 " " $2; next }
+         { f = $0; k = key[f]
+           if (k != "" && (k in first)) print first[k]; else { print ""; if (k != "") first[k] = f } }' \
+        "$WORK/sums" "$WORK/sel_files" > "$DUPCOL"
+fi
+[ -s "$DUPCOL" ] || awk '{ print "" }' "$SELECTED" > "$DUPCOL"
+
+if [ "$COMPACT" = true ]; then GM_STRIP=1; else GM_STRIP=0; fi
+if [ "$ADD_LINE_NUMBERS" = true ]; then GM_NUMS=1; else GM_NUMS=0; fi
 log ""
 section "Writing"
 if [ "$FANCY" = true ]; then progress_start "Writing" "$(wc -l < "$SELECTED" | tr -d ' ')"; fi
+exec 5< "$DUPCOL"
 while IFS= read -r line; do
     file=${line#* }
+    read -r dup <&5
     if [ "$FANCY" = true ]; then progress_tick "$file"; else fit_tail "$file" $((TW - 4)); log "  ${GRN}+${RST} $FIT"; fi
     base=${file##*/}; ext=${base##*.}
     [ "$ext" = "$base" ] && ext="text"
-    dup=""
-    if [ "$COMPACT" = true ]; then
-        sum=$(emit_content "$file" | cksum | tr ' ' ':')
-        dup=$(awk -v k="$sum" '$1 == k { sub(/^[^ ]* /, ""); print; exit }' "$SEEN")
-        [ -z "$dup" ] && printf '%s %s\n' "$sum" "$file" >> "$SEEN"
-    fi
+    # a checksum match is confirmed byte-for-byte before a file is replaced by a reference
+    if [ -n "$dup" ] && ! cmp -s "$file" "$dup"; then dup=""; fi
     if [ -n "$dup" ]; then
         N_DUP=$((N_DUP + 1))
         printf '<file path="%s" same-content-as="%s" />\n\n' "$file" "$dup" >> "$OUTPUT_FILE"
         continue
     fi
-    {
-        printf '<file path="%s">\n' "$file"
-        printf '```%s\n' "$ext"
-        if [ "$ADD_LINE_NUMBERS" = true ]; then
-            emit_content "$file" | awk '{ printf "%d\t%s\n", NR, $0 }'
-        else
-            emit_content "$file"
-        fi
-        echo '```'
-        echo "</file>"
-        echo ""
-    } >> "$OUTPUT_FILE"
+    # one awk process per file: strips CR/trailing spaces (not in .md/.rst), numbers lines, wraps
+    case "$file" in *.md|*.markdown|*.rst) _trim=0 ;; *) _trim=$GM_STRIP ;; esac
+    GM_PATH="$file" GM_EXT="$ext" awk -v strip="$GM_STRIP" -v trim="$_trim" -v nums="$GM_NUMS" '
+        BEGIN { print "<file path=\"" ENVIRON["GM_PATH"] "\">"; print "```" ENVIRON["GM_EXT"] }
+        { if (strip) gsub(/\r/, ""); if (trim) sub(/[ \t]+$/, ""); if (nums) print NR "\t" $0; else print $0 }
+        END { print "```"; print "</file>"; print "" }' "./$file" >> "$OUTPUT_FILE"
 done < "$SELECTED"
+exec 5<&-
 progress_end
 [ "$N_DUP" -gt 0 ] && add_note "$N_DUP file(s) with duplicate content (referenced, not repeated)"
 

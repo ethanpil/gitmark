@@ -18,6 +18,7 @@ All notable changes to GitMark are documented here. Format based on [Keep a Chan
 - Regression tests: `sh tests/run.sh`.
 
 ### Changed
+- Much faster on large repos: file sizes, mime types, checksums and token estimates are now computed in batches instead of one process per file, and each file is written by a single `awk` process. About 4-5x faster on a 2,000-file test (16.6s to 3.9s; dry run 11.7s to 2.4s), with identical output.
 - All output sections wrap or truncate to the terminal width (capped at 80 columns): long paths are shortened with a leading `…`, and the excluded-paths report wraps with a hanging indent.
 - `MAX_FILESIZE_KB` now defaults to `250` (was `100`).
 - `ADD_LINE_NUMBERS` now defaults to `false`; line numbers, when enabled, use a tab separator.
@@ -25,6 +26,8 @@ All notable changes to GitMark are documented here. Format based on [Keep a Chan
 - Noise patterns are anchored, so `docs.svgs/` is no longer skipped by the `.svg` rule.
 
 ### Fixed
+- Files with no trailing newline no longer get their closing code fence glued onto the last line.
+- Duplicate files are confirmed byte-for-byte (`cmp`) before being replaced by a reference.
 - Spurious `awk: warning: escape sequence` messages when listing excluded paths.
 - JSON, XML and YAML files were skipped as non-text; they are now included.
 - `Cargo.lock` was never excluded because of a lowercase pattern.
