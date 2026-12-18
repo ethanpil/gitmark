@@ -31,7 +31,7 @@ Usage: sh gitmark.sh [options]
        curl -fsSL <url>/gitmark.sh | sh -s -- [options]
 
 Options:
-  -n, --dry-run   List what would be included with a token estimate; write nothing
+  -n, --dry-run   List what would be included, with token estimates; write nothing
   -q, --quiet     Only print errors
   -v, --version   Print version
   -h, --help      Show this help
@@ -40,7 +40,7 @@ Environment variables:
   OUTPUT_FILE=llm_context.md   MAX_FILESIZE_KB=250   ADD_LINE_NUMBERS=false
   EXCLUDE=a,b/*.js             INCLUDE=src,*.md      MAX_TOKENS=50000
   NO_DEFAULT_EXCLUDES=false    DRY_RUN=false         QUIET=false
-  ESTIMATOR=heuristic|chars    COMPACT=true (false = byte-for-byte file contents)
+  ESTIMATOR=heuristic|chars    COMPACT=true (false = byte-exact file contents)
 Patterns are globs: * (not /), ** (anything), ? ; a pattern with no slash
 matches a file or directory name at any depth.
 USAGE
@@ -57,6 +57,20 @@ for arg in "$@"; do
 done
 
 log() { [ "$QUIET" = true ] || printf '%s\n' "$*"; }
+
+# Output width: terminal width (COLUMNS, then tput), clamped to 40..80
+TW="${COLUMNS:-}"; case "$TW" in ''|*[!0-9]*) TW=$(tput cols 2>/dev/null) ;; esac
+case "$TW" in ''|*[!0-9]*) TW=80 ;; esac
+[ "$TW" -gt 80 ] && TW=80; [ "$TW" -lt 40 ] && TW=40
+
+# fit_tail STRING MAX -> FIT: keeps the end of long strings, prefixed with "…"
+fit_tail() {
+    FIT=$1
+    if [ "${#FIT}" -gt "$2" ] && [ "$2" -gt 1 ]; then
+        _n=$(( ${#FIT} - $2 + 1 )); _pat=$(printf '%*s' "$_n" '' | tr ' ' '?')
+        FIT="…${FIT#$_pat}"
+    fi
+}
 
 # --- UI: colors, banner, progress bar -----------------------------------------
 # Animation and color are used only on an interactive terminal (and never with
@@ -100,18 +114,20 @@ spin_frame() {
     esac
 }
 
-progress_start() { PROG_LABEL="$1"; PROG_TOTAL="$2"; PROG_N=0; WARN_LOG=""; }
+progress_start() { PROG_LABEL="$1"; PROG_TOTAL="$2"; PROG_N=0; WARN_LOG=""; PROG_FIX=$((2 + 1 + 1 + 10 + 1 + 20 + 1 + 4 + 1)); }
 progress_tick() {  # $1 = current item label
     PROG_N=$((PROG_N + 1))
     [ "$FANCY" = true ] || return 0
     [ "$PROG_TOTAL" -gt 0 ] || return 0
-    pct=$((PROG_N * 100 / PROG_TOTAL)); filled=$((pct * 24 / 100)); bar=""; i=0
-    while [ $i -lt 24 ]; do
+    pct=$((PROG_N * 100 / PROG_TOTAL)); filled=$((pct * 20 / 100)); bar=""; i=0
+    while [ $i -lt 20 ]; do
         if [ $i -lt $filled ]; then bar="$bar█"; else bar="$bar░"; fi
         i=$((i + 1))
     done
-    printf '\r%s  %s%s%s %-10s %s%s%s %3d%% %s%d/%d%s %s%.32s%s' "$CLR" "$CYN" "$(spin_frame "$PROG_N")" "$RST" \
-        "$PROG_LABEL" "$GRN" "$bar" "$RST" "$pct" "$DIM" "$PROG_N" "$PROG_TOTAL" "$RST" "$DIM" "$1" "$RST"
+    _cnt="$PROG_N/$PROG_TOTAL"
+    fit_tail "$1" $((TW - PROG_FIX - ${#_cnt} - 1))
+    printf '\r%s  %s%s%s %-10s %s%s%s %3d%% %s%s%s %s%s%s' "$CLR" "$CYN" "$(spin_frame "$PROG_N")" "$RST" \
+        "$PROG_LABEL" "$GRN" "$bar" "$RST" "$pct" "$DIM" "$_cnt" "$RST" "$DIM" "$FIT" "$RST"
 }
 progress_end() {
     if [ "$FANCY" = true ] && [ "$PROG_TOTAL" -gt 0 ]; then
@@ -127,8 +143,7 @@ progress_end() {
 DEFAULT_DIR_NAMES=" .git node_modules dist build .next .nuxt __pycache__ .pytest_cache .venv venv vendor target coverage "
 
 print_default_excludes() {
-    _w=$(tput cols 2>/dev/null); _w=${_w:-${COLUMNS:-80}}
-    [ "$_w" -gt 100 ] && _w=100; [ "$_w" -lt 50 ] && _w=50
+    _w=$TW
     : > "$WORK/c_ext"; : > "$WORK/c_dir"; : > "$WORK/c_file"
     {
         printf '%s\n' ".git"
@@ -172,7 +187,8 @@ GROUPS
             print "   " line
         }
     }'
-    log "   ${DIM}plus the output file and this script. Off: NO_DEFAULT_EXCLUDES=true. Add: EXCLUDE=\"a,b\"${RST}"
+    log "   ${DIM}Also skipped: the output file and this script.${RST}"
+    log "   ${DIM}Off: NO_DEFAULT_EXCLUDES=true   Add more: EXCLUDE=\"a,b\"${RST}"
 }
 
 print_settings() {
@@ -185,12 +201,13 @@ print_settings() {
             *" $_v "*) _tag="${YLW}${BLD}[set in this run]${RST}" ;;
             *) _tag="${DIM}[default]${RST}" ;;
         esac
-        log "   $(printf '%-20s' "$_v") $(printf '%-16s' "$_val") $_tag"
+        fit_tail "$_val" 24; _val=$FIT
+        log "   $(printf '%-20s' "$_v") $(printf '%-24s' "$_val") $_tag"
     done
     log ""
     section "Default excludes"
     if [ "$NO_DEFAULT_EXCLUDES" = true ]; then
-        log "   ${YLW}disabled${RST} ${DIM}(NO_DEFAULT_EXCLUDES=true; only .git and the output file are skipped)${RST}"
+        log "   ${YLW}disabled${RST} ${DIM}(only .git and the output file are skipped)${RST}"
     else
         [ "$QUIET" = true ] || print_default_excludes
     fi
@@ -343,18 +360,18 @@ compact_tree() {
 banner
 print_settings
 section "Scanning"
-[ -n "${NOT_GIT_NOTE:-}" ] && warn "Not a git repository: running without .gitignore rules."
+[ -n "${NOT_GIT_NOTE:-}" ] && warn "Not a git repository: no .gitignore rules applied."
 list_files | sort -u > "$FILE_LIST"
 okline "Found $(wc -l < "$FILE_LIST" | tr -d ' ') file(s)"
 EXCLUDED_NOTES=""
 add_note() { EXCLUDED_NOTES="$EXCLUDED_NOTES
    - $1${2:+
-      ↳ $2}"; }
+      >> $2}"; }
 
 # Collapse excluded paths to the topmost excluded directory (or the file itself)
 # and join up to 12 of them on one line. Reads paths on stdin; $1 = regex.
 summarize_excluded() {
-    awk -v re="$1" '{ n = split($0, p, "/"); pre = ""
+    RE="$1" awk '{ re = ENVIRON["RE"]; n = split($0, p, "/"); pre = ""
         for (i = 1; i <= n; i++) {
             pre = (i == 1 ? p[i] : pre "/" p[i])
             if (pre ~ re) { print (i < n ? pre "/" : pre); next } } }' | sort -u | \
@@ -393,7 +410,7 @@ while IFS= read -r file; do
     [ -f "$file" ] || continue
     size=$(wc -c < "$file")
     if [ "$size" -gt "$MAX_BYTES" ]; then
-        warn "Skipping large file: $file ($((size / 1024))KB)"; N_LARGE=$((N_LARGE + 1)); continue
+        fit_tail "$file" $((TW - 36)); warn "Skipping large file: $FIT ($((size / 1024))KB)"; N_LARGE=$((N_LARGE + 1)); continue
     fi
     if ! is_text "$file"; then N_BIN=$((N_BIN + 1)); continue; fi
     tok=0; [ "$NEED_TOKENS" = true ] && tok=$(est_tokens "$file" "$LN_COST")
@@ -422,16 +439,32 @@ print_largest() {  # 10 largest included files (by size on disk)
         printf '%s %s\n' "$(wc -c < "$_f" | tr -d ' ')" "$_f"
     done < "$SELECTED" | sort -rn | head -10 | while IFS= read -r _l; do
         _b=${_l%% *}; _f=${_l#* }
-        log "   $(printf '%9s' "$(human_size "$_b")")  ${DIM}$(printf "%-11s" "~$(est_tokens "$_f" 0) tok")${RST}  $_f"
+        fit_tail "$_f" $((TW - 27))
+        log "   $(printf '%9s' "$(human_size "$_b")")  ${DIM}$(printf "%-11s" "~$(est_tokens "$_f" 0) tok")${RST}  $FIT"
     done
 }
 
 print_report() {
-    if [ -n "$EXCLUDED_NOTES" ]; then
-        log ""
-        log "${BLD}${CYN}▸ Excluded from output${RST}"
-        printf '%s\n' "$EXCLUDED_NOTES" | sed '/^$/d; s/^   - /  • /; s/^      ↳ /      ↳ /' | { [ "$QUIET" = true ] || cat; }
-    fi
+    [ -n "$EXCLUDED_NOTES" ] || return 0
+    log ""
+    log "${BLD}${CYN}▸ Excluded from output${RST}"
+    [ "$QUIET" = true ] && return 0
+    # Wrap to the terminal width; details get a hanging indent
+    printf '%s\n' "$EXCLUDED_NOTES" | awk -v W="$TW" '
+    function wrap(text, first, rest, width,   words, n, i, line, out, pre) {
+        n = split(text, words, " "); line = ""; pre = first
+        for (i = 1; i <= n; i++) {
+            w = words[i]
+            if (length(w) > width) w = "…" substr(w, length(w) - width + 2)
+            if (line != "" && length(line) + 1 + length(w) > width) { print pre line; pre = rest; line = w }
+            else line = (line == "" ? w : line " " w)
+        }
+        if (line != "") print pre line
+    }
+    /^$/ { next }
+    /^   - / { wrap(substr($0, 6), "  • ", "    ", W - 4); next }
+    /^      >> / { wrap(substr($0, 10), "      ↳ ", "        ", W - 8); next }
+    { print }'
 }
 
 # --- DRY RUN -----------------------------------------------------------------
@@ -439,7 +472,7 @@ if [ "$DRY_RUN" = true ]; then
     total=0
     while IFS= read -r line; do
         t=${line%% *}; f=${line#* }; total=$((total + t))
-        log "  ${DIM}•${RST} $f ${DIM}(~$t tokens)${RST}"
+        fit_tail "$f" $((TW - 22)); log "  ${DIM}•${RST} $FIT ${DIM}(~$t tokens)${RST}"
     done < "$SELECTED"
     log ""
     print_largest
@@ -468,7 +501,7 @@ section "Writing"
 if [ "$FANCY" = true ]; then progress_start "Writing" "$(wc -l < "$SELECTED" | tr -d ' ')"; fi
 while IFS= read -r line; do
     file=${line#* }
-    if [ "$FANCY" = true ]; then progress_tick "$file"; else log "  ${GRN}+${RST} $file"; fi
+    if [ "$FANCY" = true ]; then progress_tick "$file"; else fit_tail "$file" $((TW - 4)); log "  ${GRN}+${RST} $FIT"; fi
     base=${file##*/}; ext=${base##*.}
     [ "$ext" = "$base" ] && ext="text"
     dup=""
@@ -506,7 +539,8 @@ OUT_BYTES=$(wc -c < "$OUTPUT_FILE")
 N_FILES=$(wc -l < "$SELECTED" | tr -d ' ')
 log ""
 log "${GRN}${BLD}✔ Done${RST} in ${ELAPSED}s"
-log "   ${BLD}Output${RST}   $OUTPUT_FILE ${DIM}($(human_size "$OUT_BYTES"), $N_FILES file(s))${RST}"
+fit_tail "$OUTPUT_FILE" $((TW - 40))
+log "   ${BLD}Output${RST}   $FIT ${DIM}($(human_size "$OUT_BYTES"), $N_FILES file(s))${RST}"
 log "   ${BLD}Tokens${RST}   ~${EST_TOKENS} ${DIM}($METHOD; rough estimate)${RST}"
 print_largest
 print_report

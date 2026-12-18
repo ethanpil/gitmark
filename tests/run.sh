@@ -62,6 +62,15 @@ echo "== largest"
 mk; sh "$SCRIPT" > "$T/big.log"
 has "$T/big.log" 'Largest included files' "prints largest files section"
 has "$T/big.log" 'KB.*package.json\|B .*a.txt' "shows sizes"
+echo "== width + warnings"
+mk; mkdir -p deep/dir/with/a/very/long/path/structure/for/testing/width/limits/node_modules/q p1/node_modules
+echo a > deep/dir/with/a/very/long/path/structure/for/testing/width/limits/node_modules/q/a.js; echo a > p1/node_modules/f.js
+COLUMNS=80 EXCLUDE='*.log,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' sh "$SCRIPT" > "$T/w.log" 2> "$T/w.err"
+[ ! -s "$T/w.err" ] && ok "no stderr warnings (awk escapes)" || bad "no stderr warnings: $(head -1 "$T/w.err")"
+if command -v python3 >/dev/null 2>&1; then
+    python3 -c "import sys; sys.exit(any(len(l.rstrip('\n'))>80 for l in open(sys.argv[1], encoding='utf-8')))" "$T/w.log" \
+        && ok "all output lines <= 80 columns" || bad "all output lines <= 80 columns"
+fi
 echo "== cli"
 sh "$SCRIPT" --version | grep -q gitmark && ok "--version" || bad "--version"
 sh "$SCRIPT" --help | grep -q Usage && ok "--help" || bad "--help"

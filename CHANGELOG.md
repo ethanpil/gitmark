@@ -18,12 +18,14 @@ All notable changes to GitMark are documented here. Format based on [Keep a Chan
 - Regression tests: `sh tests/run.sh`.
 
 ### Changed
+- All output sections wrap or truncate to the terminal width (capped at 80 columns): long paths are shortened with a leading `…`, and the excluded-paths report wraps with a hanging indent.
 - `MAX_FILESIZE_KB` now defaults to `250` (was `100`).
 - `ADD_LINE_NUMBERS` now defaults to `false`; line numbers, when enabled, use a tab separator.
 - `EXCLUDE` patterns are globs matched on path segments (`tests` matches a `tests` file or directory, not any path containing the text).
 - Noise patterns are anchored, so `docs.svgs/` is no longer skipped by the `.svg` rule.
 
 ### Fixed
+- Spurious `awk: warning: escape sequence` messages when listing excluded paths.
 - JSON, XML and YAML files were skipped as non-text; they are now included.
 - `Cargo.lock` was never excluded because of a lowercase pattern.
 - Filenames containing spaces are handled correctly.
