@@ -39,6 +39,12 @@ for mode in nogit git; do
     has "$T/dry.log" 'Dry run' "dry-run summary"
     MAX_TOKENS=12 sh "$SCRIPT" > "$T/bud.log" 2>&1; has "$T/bud.log" 'MAX_TOKENS' "token budget reported"
 done
+echo "== compact"
+mk; printf 'a  \r\nb\r\n' > crlf.txt; cp a.txt a_copy.txt
+sh "$SCRIPT" -q; has llm_context.md 'same-content-as="a.txt"' "dedupes identical files"
+hasnt llm_context.md "$(printf '\r')" "strips CR"
+hasnt llm_context.md '1	a  $' "strips trailing whitespace"
+COMPACT=false sh "$SCRIPT" -q; has llm_context.md 'a_copy.txt">' "COMPACT=false keeps duplicates"
 echo "== cli"
 sh "$SCRIPT" --version | grep -q gitmark && ok "--version" || bad "--version"
 sh "$SCRIPT" --help | grep -q Usage && ok "--help" || bad "--help"
