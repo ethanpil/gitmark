@@ -15,12 +15,18 @@ if [ -f "$0" ]; then
 else
     EXCLUDE_PATTERN="^($OUTPUT_FILE)$"
 fi
+SELF_PATTERN="$EXCLUDE_PATTERN"
 
 # --- SMART IGNORE (NOISE FILES) ---
 # Exclude lockfiles and minified code
 NOISE_FILES="package-lock.json|yarn.lock|pnpm-lock.yaml|go.sum|cargo.lock|.min.js|.min.css|.svg"
 NOISE_REGEX=$(echo "$NOISE_FILES" | sed 's/\./\\./g')
 EXCLUDE_PATTERN="$EXCLUDE_PATTERN|($NOISE_REGEX)"
+
+# --- DEFAULT EXCLUDES (dependencies, VCS data, binaries) ---
+# node_modules directories, .git folders and .wasm files are always skipped.
+DEFAULT_EXCLUDES='(^|/)node_modules/|(^|/)\.git/|\.wasm$'
+EXCLUDE_PATTERN="$EXCLUDE_PATTERN|$DEFAULT_EXCLUDES"
 
 # --- USER-SUPPLIED EXCLUSIONS ---
 if [ -n "$EXCLUDE" ]; then
@@ -29,6 +35,11 @@ if [ -n "$EXCLUDE" ]; then
     EXCLUDE_REGEX=$(echo "$EXCLUDE" | tr ',' '|' | sed 's/\./\\./g')
     EXCLUDE_PATTERN="$EXCLUDE_PATTERN|($EXCLUDE_REGEX)"
 fi
+
+# Temp files: file list + log of files skipped during aggregation
+FILE_LIST="$(mktemp)"
+SKIP_LOG="$(mktemp)"
+trap 'rm -f "$FILE_LIST" "$SKIP_LOG"' EXIT INT TERM
 
 # Detect if we are in a git repo
 IS_GIT_REPO=true
@@ -45,9 +56,6 @@ _list_files_recursive() {
         case "$(basename "$item")" in .|..) continue ;; esac
 
         if [ -d "$item" ]; then
-            case "$item" in
-                ./.git|./.git/*) continue ;;
-            esac
             _list_files_recursive "$item"
         elif [ -f "$item" ]; then
             echo "$item" | sed 's|^\./||'
@@ -60,13 +68,15 @@ list_files() {
     if [ "$IS_GIT_REPO" = true ]; then
         git ls-files --cached --others --exclude-standard
     elif command -v find >/dev/null 2>&1; then
-        find . -not -path './.git/*' -not -path './.git' -type f | sed 's|^\./||'
+        find . -type f | sed 's|^\./||'
     else
         _list_files_recursive "."
     fi
 }
 
 echo "🚀 Starting export to $OUTPUT_FILE..."
+
+list_files > "$FILE_LIST"
 
 # Initialize file
 echo "# Project Context for LLM" > "$OUTPUT_FILE"
@@ -79,14 +89,12 @@ echo "## Directory Structure" >> "$OUTPUT_FILE"
 echo '```text' >> "$OUTPUT_FILE"
 
 if command -v tree >/dev/null 2>&1; then
-    list_files | \
-    grep -vE "$EXCLUDE_PATTERN" | \
+    grep -vE "$EXCLUDE_PATTERN" "$FILE_LIST" | \
     tree --fromfile . >> "$OUTPUT_FILE"
 else
     echo "." >> "$OUTPUT_FILE"
-    list_files | \
-    grep -vE "$EXCLUDE_PATTERN" | \
-    while read -r file; do
+    grep -vE "$EXCLUDE_PATTERN" "$FILE_LIST" | \
+    while IFS= read -r file; do
         echo "├── $file" >> "$OUTPUT_FILE"
     done
 fi
@@ -97,7 +105,7 @@ echo "---" >> "$OUTPUT_FILE"
 # --- FILE AGGREGATION ---
 MAX_BYTES=$((MAX_FILESIZE_KB * 1024))
 
-list_files | while read -r file; do
+while IFS= read -r file; do
     # Check exclusion pattern
     if echo "$file" | grep -qE "$EXCLUDE_PATTERN"; then continue; fi
 
@@ -106,6 +114,7 @@ list_files | while read -r file; do
         FILE_SIZE=$(wc -c < "$file")
         if [ "$FILE_SIZE" -gt "$MAX_BYTES" ]; then
             echo "⚠️ Skipping large file: $file ($((FILE_SIZE / 1024))KB)"
+            echo "large" >> "$SKIP_LOG"
             continue
         fi
 
@@ -135,9 +144,35 @@ list_files | while read -r file; do
             echo "" >> "$OUTPUT_FILE"
             echo "---" >> "$OUTPUT_FILE"
             echo "" >> "$OUTPUT_FILE"
+        else
+            echo "binary" >> "$SKIP_LOG"
         fi
     fi
-done
+done < "$FILE_LIST"
+
+# --- EXCLUSION REPORT ---
+# Count what was dropped, each file attributed to the first matching category.
+REMAINING="$(mktemp)"
+cp "$FILE_LIST" "$REMAINING"
+EXCLUDED_NOTES=""
+_note() { # $1=label $2=regex
+    n=$(grep -cE "$2" "$REMAINING")
+    if [ "$n" -gt 0 ]; then
+        EXCLUDED_NOTES="$EXCLUDED_NOTES\n   - $n $1"
+        grep -vE "$2" "$REMAINING" > "$REMAINING.new"; mv "$REMAINING.new" "$REMAINING"
+    fi
+}
+_note "file(s) inside node_modules" '(^|/)node_modules/'
+_note "file(s) inside .git" '(^|/)\.git/'
+_note "WebAssembly (.wasm) file(s)" '\.wasm$'
+_note "lockfile/minified/svg noise file(s)" "$NOISE_REGEX"
+_note "output/script file(s) (self-exclusion)" "$SELF_PATTERN"
+[ -n "$EXCLUDE" ] && _note "file(s) matching your EXCLUDE" "$EXCLUDE_REGEX"
+rm -f "$REMAINING" "$REMAINING.new"
+N_LARGE=$(grep -c '^large$' "$SKIP_LOG")
+N_BIN=$(grep -c '^binary$' "$SKIP_LOG")
+[ "$N_LARGE" -gt 0 ] && EXCLUDED_NOTES="$EXCLUDED_NOTES\n   - $N_LARGE file(s) over ${MAX_FILESIZE_KB}KB"
+[ "$N_BIN" -gt 0 ] && EXCLUDED_NOTES="$EXCLUDED_NOTES\n   - $N_BIN non-text/binary file(s)"
 
 # --- TOKEN ESTIMATION ---
 CHAR_COUNT=$(wc -c < "$OUTPUT_FILE")
@@ -146,3 +181,7 @@ EST_TOKENS=$((CHAR_COUNT / 4))
 echo ""
 echo "✅ Done! Output saved to $OUTPUT_FILE"
 echo "📊 Estimated Token Count: ~${EST_TOKENS} tokens (VERY ROUGH ESTIMATE!)"
+if [ -n "$EXCLUDED_NOTES" ]; then
+    echo "ℹ️  Excluded from output:"
+    printf '%b\n' "$EXCLUDED_NOTES" | sed '1{/^$/d}'
+fi

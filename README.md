@@ -8,6 +8,7 @@ It respects your `.gitignore`, filters out "noise" (lockfiles, binaries), and in
 
 * **Git-Aware:** Automatically respects `.gitignore` rules (using `git ls-files`). (Still works without git, usong find or posix fallback)
 * **Smart Filtering:** Automatically excludes "noise" files like `package-lock.json`, `yarn.lock`, `go.sum`, and minified assets (`.min.js`).
+* **Default Excludes:** `node_modules/` directories, `.git/` folders and `.wasm` files are always skipped. After each run GitMark prints a note listing what was excluded (node_modules, wasm, lockfiles/noise, oversized and binary files, your `EXCLUDE` matches).
 * **Directory Tree:** Adds a visual map of your file structure at the top of the context file.
 * **Binary Safety:** Checks mime-types to ensure only text files are added.
 * **Token Saver:** Skips large files based on your configured threshold.
