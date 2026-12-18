@@ -1,0 +1,45 @@
+#!/bin/sh
+# Minimal regression tests for gitmark.sh. Usage: sh tests/run.sh
+SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/gitmark.sh"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+FAIL=0
+ok()   { echo "  ok   - $1"; }
+bad()  { echo "  FAIL - $1"; FAIL=1; }
+has()  { grep -q -- "$2" "$1" && ok "$3" || bad "$3"; }
+hasnt(){ grep -q -- "$2" "$1" && bad "$3" || ok "$3"; }
+
+mk() {
+    rm -rf "$T/p"; mkdir -p "$T/p/node_modules/x" "$T/p/src" "$T/p/dist" "$T/p/docs.svgs"; cd "$T/p" || exit 1
+    echo 'keep' > a.txt; echo '{"a":1}' > package.json; echo 'dep' > node_modules/x/i.js
+    printf '\0asm' > b.wasm; echo '{}' > package-lock.json; echo y > "src/sp ace.txt"
+    echo 'built' > dist/o.js; echo 'readme' > docs.svgs/readme.md; echo 'x' > logo.svg
+    echo 'test' > app.test.js; head -c 200000 /dev/zero | tr '\0' a > big.txt
+}
+
+for mode in nogit git; do
+    echo "== $mode"; mk
+    [ $mode = git ] && { git init -q . && git add -f .; }
+    sh "$SCRIPT" > "$T/out.log" 2>&1
+    has llm_context.md 'a.txt' "includes normal file"
+    has llm_context.md 'sp ace.txt' "handles spaces"
+    has llm_context.md 'package.json' "includes json"
+    has llm_context.md 'docs.svgs/readme.md' "anchored noise patterns keep docs.svgs/"
+    hasnt llm_context.md 'node_modules/x/i.js' "excludes node_modules"
+    hasnt llm_context.md 'b.wasm' "excludes wasm"
+    hasnt llm_context.md 'dist/o.js' "excludes dist"
+    hasnt llm_context.md 'logo.svg' "excludes svg"
+    has "$T/out.log" 'inside node_modules' "reports node_modules"
+    has "$T/out.log" 'WebAssembly' "reports wasm"
+    EXCLUDE='*.test.js' sh "$SCRIPT" -q > "$T/out2.log" 2>&1
+    hasnt llm_context.md 'app.test.js' "EXCLUDE glob works"
+    [ ! -s "$T/out2.log" ] && ok "quiet prints nothing" || bad "quiet prints nothing"
+    INCLUDE='src' sh "$SCRIPT" -q; hasnt llm_context.md 'a.txt' "INCLUDE restricts"; has llm_context.md 'sp ace' "INCLUDE keeps match"
+    NO_DEFAULT_EXCLUDES=true sh "$SCRIPT" -q; has llm_context.md 'dist/o.js' "NO_DEFAULT_EXCLUDES un-excludes"
+    rm -f llm_context.md; sh "$SCRIPT" --dry-run > "$T/dry.log"; [ ! -f llm_context.md ] && ok "dry-run writes nothing" || bad "dry-run writes nothing"
+    has "$T/dry.log" 'Dry run' "dry-run summary"
+    MAX_TOKENS=12 sh "$SCRIPT" > "$T/bud.log" 2>&1; has "$T/bud.log" 'MAX_TOKENS' "token budget reported"
+done
+echo "== cli"
+sh "$SCRIPT" --version | grep -q gitmark && ok "--version" || bad "--version"
+sh "$SCRIPT" --help | grep -q Usage && ok "--help" || bad "--help"
+[ $FAIL = 0 ] && echo "ALL PASSED" || { echo "SOME FAILED"; exit 1; }

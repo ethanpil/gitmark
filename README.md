@@ -1,24 +1,26 @@
 # GitMark
 
-**GitMark** is a lightweight, pipe-friendly shell script designed to aggregate your Git repository into a single, formatted Markdown file. The outpput file is designed to be uploaded or pasted into chat infercaes of Large Language Models (LLMs) like ChatGPT, Claude, or Gemini.
+**GitMark** is a lightweight, pipe-friendly shell script designed to aggregate your Git repository into a single, formatted Markdown file. The output file is designed to be uploaded or pasted into chat interfaces of Large Language Models (LLMs) like ChatGPT, Claude, or Gemini.
 
 It respects your `.gitignore`, filters out "noise" (lockfiles, binaries), and includes a directory tree for structural context.
 
 ## ✨ Features
 
-* **Git-Aware:** Automatically respects `.gitignore` rules (using `git ls-files`). (Still works without git, usong find or posix fallback)
-* **Smart Filtering:** Automatically excludes "noise" files like `package-lock.json`, `yarn.lock`, `go.sum`, and minified assets (`.min.js`).
-* **Default Excludes:** `node_modules/` directories, `.git/` folders and `.wasm` files are always skipped. After each run GitMark prints a note listing what was excluded (node_modules, wasm, lockfiles/noise, oversized and binary files, your `EXCLUDE` matches).
-* **Directory Tree:** Adds a visual map of your file structure at the top of the context file.
-* **Binary Safety:** Checks mime-types to ensure only text files are added.
-* **Token Saver:** Skips large files based on your configured threshold.
+* **Git-Aware:** Respects `.gitignore` (via `git ls-files`). Still works without git, using `find` or a pure-POSIX fallback.
+* **Default Excludes:** `node_modules/`, `.git/`, `.wasm`, build/cache folders (`dist`, `build`, `.next`, `__pycache__`, `vendor`, `target`, ...), lockfiles, minified/sourcemap/SVG files, and images/fonts/archives are skipped.
+* **Exclusion Report:** After every run GitMark prints what was excluded and why (counts per category, oversized and binary files, budget drops).
+* **Include / Exclude Globs:** `EXCLUDE="*.test.js,docs"` and `INCLUDE="src,*.md"`.
+* **Token Budget:** `MAX_TOKENS=50000` drops the largest files first until the export fits.
+* **Dry Run:** `--dry-run` shows the files and token estimate without writing anything.
+* **Directory Tree:** A visual map of the file structure at the top of the output.
+* **Binary Safety:** Checks mime types so only text files are added.
 
 ---
 
 ## ⚡ Quick Start (One-Liner)
 
 Run GitMark directly from the web without downloading anything, and leaves no traces except the output file. 
-This commands pipes the script into `sh` and runs it in your current repo's directory. GitMark does not operate outside of a Git repo.
+This commands pipes the script into `sh` and runs it in your current repo's directory. Outside a Git repo it still works, but without `.gitignore` rules.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | sh
@@ -37,10 +39,20 @@ You can customize GitMark's behavior by passing environment variables before the
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| **`OUTPUT_FILE`** | `llm_context.md` | The name of the generated markdown file. |
-| **`MAX_FILESIZE_KB`** | `100` | Skip files larger than this size (in KB) to save context window. |
-| **`ADD_LINE_NUMBERS`** | `true` | Adds line numbers to code blocks for easier referencing in chats. |
-| **`EXCLUDE`** | *(none)* | Additional patterns to exclude, merged with built-in filters. Separate multiple patterns with a comma (e.g. `tests,docs`). Dots are treated as literals, so `.env` matches `.env` exactly. |
+| **`OUTPUT_FILE`** | `llm_context.md` | Name of the generated markdown file. |
+| **`MAX_FILESIZE_KB`** | `100` | Skip files larger than this (KB). |
+| **`ADD_LINE_NUMBERS`** | `true` | Add line numbers to code blocks. |
+| **`EXCLUDE`** | *(none)* | Comma-separated globs to exclude, in addition to the defaults. |
+| **`INCLUDE`** | *(none)* | Comma-separated globs; if set, only matching files are kept. |
+| **`MAX_TOKENS`** | *(none)* | Token budget. Largest files are dropped first to fit. |
+| **`NO_DEFAULT_EXCLUDES`** | `false` | Disable the built-in excludes (except `.git` and the output file). |
+| **`DRY_RUN`** | `false` | Same as `--dry-run`. |
+| **`QUIET`** | `false` | Same as `--quiet`. |
+| **`ESTIMATOR`** | `heuristic` | `heuristic` or `chars` (plain chars/4). |
+
+**Glob syntax:** `*` matches within a path segment, `**` matches across `/`, `?` matches one character. A pattern without a slash matches a file or directory name at any depth (`tests` matches `tests/` and `src/tests/`); a pattern with a slash is anchored to the repo root (`docs/*.md`).
+
+**Flags** (pass after `sh -s --` when piping): `-n/--dry-run`, `-q/--quiet`, `-v/--version`, `-h/--help`.
 
 ### Usage Examples
 
@@ -75,12 +87,12 @@ Exclude files or directories matching a pattern, in addition to the built-in fil
 # Exclude a single directory
 curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | EXCLUDE="tests" sh
 
-# Exclude multiple patterns (directories and a file)
-curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | EXCLUDE="tests,docs,.env" sh
+# Exclude multiple patterns (directories, globs and a file)
+curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | EXCLUDE="tests,docs,*.test.js,.env" sh
 
 ```
 
-> **Note:** `EXCLUDE` is **additive** — it extends the built-in filters (lockfiles, minified assets, `.gitignore` rules). It does not override them.
+> **Note:** `EXCLUDE` is **additive**. To un-exclude a default (e.g. `dist`), set `NO_DEFAULT_EXCLUDES=true` and re-add what you want skipped via `EXCLUDE`.
 
 **5. Combine Multiple Options**
 Customize everything at once.
@@ -90,7 +102,16 @@ curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gi
 
 ```
 
-**6. On Windows**
+**6. Preview, Include Only, and Budget**
+```bash
+# See what would be included, and the token estimate, without writing a file
+curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | sh -s -- --dry-run
+
+# Only src and markdown files, capped at ~30k tokens
+curl -fsSL https://raw.githubusercontent.com/ethanpil/gitmark/refs/heads/main/gitmark.sh | INCLUDE="src,*.md" MAX_TOKENS=30000 sh
+```
+
+**7. On Windows**
 In the Windows cmd.exe shell, you can still pipe the script without saving it, but it will require sh.exe in your path, and its best to set the options before piping, like this:
 
 ```batch
@@ -128,8 +149,12 @@ OUTPUT_FILE="my_app.md" ./gitmark.sh
 
 ---
 
+## Tests
+
+```bash
+sh tests/run.sh
+```
+
 ## ⚠️ A Note on Token Counts
 
-At the end of execution, GitMark provides an **Estimated Token Count**.
-
-> **Note:** This is a **very rough estimate** based on the rule of thumb that `4 characters ≈ 1 token`. Actual tokenization varies significantly between models (GPT-4, Claude 3, Gemini, etc.). Use this number as a general guide only, not an exact metric for billing or context limits.
+GitMark prints an **estimated token count** at the end. By default it uses a word/symbol heuristic (alphanumeric runs cost ~1 token per 4 characters, each punctuation mark costs 1, plus 1 per line), which tracks code better than plain `chars / 4`. It is still an estimate: real tokenizers differ between models (GPT, Claude, Gemini), and non-ASCII text is overcounted. For exact numbers use your model's own tokenizer or token-counting API.

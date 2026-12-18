@@ -1,69 +1,116 @@
 #!/bin/sh
+# GitMark - aggregate a repository into one Markdown file for LLMs.
 
-# Configuration (Defaults can be overridden by Environment Variables)
-# Usage: OUTPUT_FILE="my_context.md" ADD_LINE_NUMBERS=false curl ... | sh
+VERSION="1.1.0"
+
+# --- CONFIGURATION (override with environment variables) ---
 OUTPUT_FILE="${OUTPUT_FILE:-llm_context.md}"
 MAX_FILESIZE_KB="${MAX_FILESIZE_KB:-100}"
 ADD_LINE_NUMBERS="${ADD_LINE_NUMBERS:-true}"
-EXCLUDE="${EXCLUDE:-}"
+EXCLUDE="${EXCLUDE:-}"                       # comma-separated globs to skip
+INCLUDE="${INCLUDE:-}"                       # comma-separated globs; if set, ONLY these are kept
+MAX_TOKENS="${MAX_TOKENS:-}"                 # token budget; largest files are dropped first
+NO_DEFAULT_EXCLUDES="${NO_DEFAULT_EXCLUDES:-false}"
+DRY_RUN="${DRY_RUN:-false}"
+QUIET="${QUIET:-false}"
+ESTIMATOR="${ESTIMATOR:-heuristic}"          # heuristic | chars
 
-# --- PIPE-AWARENESS LOGIC ---
-# If the script is run locally, exclude itself. If piped, $0 is usually 'sh'.
-if [ -f "$0" ]; then
-    SCRIPT_NAME="$(basename "$0")"
-    EXCLUDE_PATTERN="^($SCRIPT_NAME|$OUTPUT_FILE)$"
-else
-    EXCLUDE_PATTERN="^($OUTPUT_FILE)$"
+usage() {
+    cat <<USAGE
+GitMark $VERSION - bundle a repository into one Markdown file for LLMs.
+
+Usage: sh gitmark.sh [options]
+       curl -fsSL <url>/gitmark.sh | sh -s -- [options]
+
+Options:
+  -n, --dry-run   List what would be included with a token estimate; write nothing
+  -q, --quiet     Only print errors
+  -v, --version   Print version
+  -h, --help      Show this help
+
+Environment variables:
+  OUTPUT_FILE=llm_context.md   MAX_FILESIZE_KB=100   ADD_LINE_NUMBERS=true
+  EXCLUDE=a,b/*.js             INCLUDE=src,*.md      MAX_TOKENS=50000
+  NO_DEFAULT_EXCLUDES=false    DRY_RUN=false         QUIET=false
+  ESTIMATOR=heuristic|chars
+Patterns are globs: * (not /), ** (anything), ? ; a pattern with no slash
+matches a file or directory name at any depth.
+USAGE
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+        -v|--version) echo "gitmark $VERSION"; exit 0 ;;
+        -n|--dry-run) DRY_RUN=true ;;
+        -q|--quiet) QUIET=true ;;
+        *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
+    esac
+done
+
+log() { [ "$QUIET" = true ] || printf '%s\n' "$*"; }
+
+WORK="$(mktemp -d 2>/dev/null || mktemp -d -t gitmark)" || { echo "mktemp failed" >&2; exit 1; }
+trap 'rm -rf "$WORK"' EXIT INT TERM
+FILE_LIST="$WORK/all"; RULES="$WORK/rules"; FILTERED="$WORK/filtered"
+CAND="$WORK/cand"; SELECTED="$WORK/selected"; : > "$RULES"; : > "$CAND"
+
+# --- GLOB -> REGEX -----------------------------------------------------------
+glob_to_regex() {
+    g="$1"
+    g="${g#./}"; g="${g%/}"
+    anchored=false
+    case "$g" in /*) anchored=true; g="${g#/}" ;; */*) anchored=true ;; esac
+    body=$(printf '%s' "$g" | sed -e 's/[].[+^$(){}|\\]/\\&/g' \
+        -e 's|\*\*|%%DS%%|g' -e 's|\*|[^/]*|g' -e 's|?|[^/]|g' -e 's|%%DS%%|.*|g')
+    if [ "$anchored" = true ]; then printf '^%s(/|$)' "$body"
+    else printf '(^|/)%s(/|$)' "$body"; fi
+}
+
+# add_rule "label" "glob,glob,..."  -> appends "label<TAB>regex" to RULES
+add_rule() {
+    label="$1"; list="$2"; alt=""
+    set -f
+    for g in $(printf '%s' "$list" | tr -d '\r"'"'" | tr ',' ' '); do
+        [ -n "$g" ] || continue
+        r=$(glob_to_regex "$g")
+        alt="${alt:+$alt|}$r"
+    done
+    set +f
+    [ -n "$alt" ] && printf '%s\t%s\n' "$label" "$alt" >> "$RULES"
+}
+
+# --- RULES (order = how exclusions are attributed in the report) -------------
+SELF_LIST="$OUTPUT_FILE"
+[ -f "$0" ] && SELF_LIST="$SELF_LIST,$(basename "$0")"
+add_rule "output/script file(s)" "$SELF_LIST"
+add_rule "file(s) inside .git" ".git"
+if [ "$NO_DEFAULT_EXCLUDES" != true ]; then
+    add_rule "file(s) inside node_modules" "node_modules"
+    add_rule "WebAssembly (.wasm) file(s)" "*.wasm"
+    add_rule "build/cache/vendor file(s)" "dist,build,.next,.nuxt,__pycache__,.pytest_cache,.venv,venv,vendor,target,coverage,.DS_Store,Thumbs.db"
+    add_rule "lockfile(s)" "package-lock.json,yarn.lock,pnpm-lock.yaml,go.sum,Cargo.lock,poetry.lock,composer.lock,Gemfile.lock"
+    add_rule "minified/sourcemap/svg file(s)" "*.min.js,*.min.css,*.map,*.svg"
+    add_rule "image/font/archive/media file(s)" "*.png,*.jpg,*.jpeg,*.gif,*.ico,*.webp,*.bmp,*.pdf,*.woff,*.woff2,*.ttf,*.eot,*.otf,*.zip,*.tar,*.gz,*.tgz,*.7z,*.jar,*.mp3,*.mp4,*.mov,*.exe,*.dll,*.so,*.dylib"
 fi
-SELF_PATTERN="$EXCLUDE_PATTERN"
+add_rule "file(s) matching your EXCLUDE" "$EXCLUDE"
 
-# --- SMART IGNORE (NOISE FILES) ---
-# Exclude lockfiles and minified code
-NOISE_FILES="package-lock.json|yarn.lock|pnpm-lock.yaml|go.sum|cargo.lock|.min.js|.min.css|.svg"
-NOISE_REGEX=$(echo "$NOISE_FILES" | sed 's/\./\\./g')
-EXCLUDE_PATTERN="$EXCLUDE_PATTERN|($NOISE_REGEX)"
-
-# --- DEFAULT EXCLUDES (dependencies, VCS data, binaries) ---
-# node_modules directories, .git folders and .wasm files are always skipped.
-DEFAULT_EXCLUDES='(^|/)node_modules/|(^|/)\.git/|\.wasm$'
-EXCLUDE_PATTERN="$EXCLUDE_PATTERN|$DEFAULT_EXCLUDES"
-
-# --- USER-SUPPLIED EXCLUSIONS ---
-if [ -n "$EXCLUDE" ]; then
-    # Strip surrounding quotes, carriage returns (\r from Windows CMD), and trailing commas
-    EXCLUDE=$(printf '%s' "$EXCLUDE" | tr -d '\r' | tr -d '"'"'" | sed 's/,*$//')
-    EXCLUDE_REGEX=$(echo "$EXCLUDE" | tr ',' '|' | sed 's/\./\\./g')
-    EXCLUDE_PATTERN="$EXCLUDE_PATTERN|($EXCLUDE_REGEX)"
-fi
-
-# Temp files: file list + log of files skipped during aggregation
-FILE_LIST="$(mktemp)"
-SKIP_LOG="$(mktemp)"
-trap 'rm -f "$FILE_LIST" "$SKIP_LOG"' EXIT INT TERM
-
-# Detect if we are in a git repo
+# --- FILE LISTING ------------------------------------------------------------
 IS_GIT_REPO=true
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     IS_GIT_REPO=false
-    echo "⚠️ Not a git repository. Running without .gitignore rules."
+    log "⚠️ Not a git repository. Running without .gitignore rules."
 fi
 
-# Helper: Pure-shell recursive file lister (no external dependencies)
 _list_files_recursive() {
     for item in "$1"/* "$1"/.*; do
-        # Skip non-existent globs and the . / .. entries
         [ -e "$item" ] || continue
         case "$(basename "$item")" in .|..) continue ;; esac
-
-        if [ -d "$item" ]; then
-            _list_files_recursive "$item"
-        elif [ -f "$item" ]; then
-            echo "$item" | sed 's|^\./||'
-        fi
+        if [ -d "$item" ]; then _list_files_recursive "$item"
+        elif [ -f "$item" ]; then printf '%s\n' "$item" | sed 's|^\./||'; fi
     done
 }
 
-# Helper: List project files respecting gitignore (git) or using find/shell walk (non-git)
 list_files() {
     if [ "$IS_GIT_REPO" = true ]; then
         git ls-files --cached --others --exclude-standard
@@ -74,114 +121,143 @@ list_files() {
     fi
 }
 
-echo "🚀 Starting export to $OUTPUT_FILE..."
-
-list_files > "$FILE_LIST"
-
-# Initialize file
-echo "# Project Context for LLM" > "$OUTPUT_FILE"
-echo "Generated on: $(date)" >> "$OUTPUT_FILE"
-echo "---" >> "$OUTPUT_FILE"
-echo "" >> "$OUTPUT_FILE"
-
-# --- DIRECTORY TREE ---
-echo "## Directory Structure" >> "$OUTPUT_FILE"
-echo '```text' >> "$OUTPUT_FILE"
-
-if command -v tree >/dev/null 2>&1; then
-    grep -vE "$EXCLUDE_PATTERN" "$FILE_LIST" | \
-    tree --fromfile . >> "$OUTPUT_FILE"
-else
-    echo "." >> "$OUTPUT_FILE"
-    grep -vE "$EXCLUDE_PATTERN" "$FILE_LIST" | \
-    while IFS= read -r file; do
-        echo "├── $file" >> "$OUTPUT_FILE"
-    done
-fi
-echo '```' >> "$OUTPUT_FILE"
-echo "" >> "$OUTPUT_FILE"
-echo "---" >> "$OUTPUT_FILE"
-
-# --- FILE AGGREGATION ---
-MAX_BYTES=$((MAX_FILESIZE_KB * 1024))
-
-while IFS= read -r file; do
-    # Check exclusion pattern
-    if echo "$file" | grep -qE "$EXCLUDE_PATTERN"; then continue; fi
-
-    if [ -f "$file" ]; then
-        # Check file size
-        FILE_SIZE=$(wc -c < "$file")
-        if [ "$FILE_SIZE" -gt "$MAX_BYTES" ]; then
-            echo "⚠️ Skipping large file: $file ($((FILE_SIZE / 1024))KB)"
-            echo "large" >> "$SKIP_LOG"
-            continue
-        fi
-
-        # Check if text file using 'file' command
-        if file -b --mime-type "$file" | grep -q "text"; then
-            echo "✅ Adding: $file"
-            
-            # Extract extension for code block
-            ext="${file##*.}"
-            # If no extension, default to text
-            if [ "$ext" = "$file" ]; then ext="text"; fi
-
-            echo "## File: \`$file\`" >> "$OUTPUT_FILE"
-            echo "<file path=\"$file\">" >> "$OUTPUT_FILE"
-            echo '```'"$ext" >> "$OUTPUT_FILE"
-            
-            # Feature: Optional Line Numbers
-            if [ "$ADD_LINE_NUMBERS" = "true" ]; then
-                # nl -ba numbers all lines (POSIX equivalent to cat -n)
-                nl -ba "$file" >> "$OUTPUT_FILE"
-            else
-                cat "$file" >> "$OUTPUT_FILE"
-            fi
-            
-            echo '```' >> "$OUTPUT_FILE"
-            echo "</file>" >> "$OUTPUT_FILE"
-            echo "" >> "$OUTPUT_FILE"
-            echo "---" >> "$OUTPUT_FILE"
-            echo "" >> "$OUTPUT_FILE"
-        else
-            echo "binary" >> "$SKIP_LOG"
-        fi
-    fi
-done < "$FILE_LIST"
-
-# --- EXCLUSION REPORT ---
-# Count what was dropped, each file attributed to the first matching category.
-REMAINING="$(mktemp)"
-cp "$FILE_LIST" "$REMAINING"
-EXCLUDED_NOTES=""
-_note() { # $1=label $2=regex
-    n=$(grep -cE "$2" "$REMAINING")
-    if [ "$n" -gt 0 ]; then
-        EXCLUDED_NOTES="$EXCLUDED_NOTES\n   - $n $1"
-        grep -vE "$2" "$REMAINING" > "$REMAINING.new"; mv "$REMAINING.new" "$REMAINING"
+is_text() {
+    if command -v file >/dev/null 2>&1; then
+        file -b --mime-type "$1" | grep -qE 'text|json|xml|javascript|x-sh|yaml|toml'
+    else
+        [ -s "$1" ] && grep -qI . "$1"
     fi
 }
-_note "file(s) inside node_modules" '(^|/)node_modules/'
-_note "file(s) inside .git" '(^|/)\.git/'
-_note "WebAssembly (.wasm) file(s)" '\.wasm$'
-_note "lockfile/minified/svg noise file(s)" "$NOISE_REGEX"
-_note "output/script file(s) (self-exclusion)" "$SELF_PATTERN"
-[ -n "$EXCLUDE" ] && _note "file(s) matching your EXCLUDE" "$EXCLUDE_REGEX"
-rm -f "$REMAINING" "$REMAINING.new"
-N_LARGE=$(grep -c '^large$' "$SKIP_LOG")
-N_BIN=$(grep -c '^binary$' "$SKIP_LOG")
-[ "$N_LARGE" -gt 0 ] && EXCLUDED_NOTES="$EXCLUDED_NOTES\n   - $N_LARGE file(s) over ${MAX_FILESIZE_KB}KB"
-[ "$N_BIN" -gt 0 ] && EXCLUDED_NOTES="$EXCLUDED_NOTES\n   - $N_BIN non-text/binary file(s)"
 
-# --- TOKEN ESTIMATION ---
-CHAR_COUNT=$(wc -c < "$OUTPUT_FILE")
-EST_TOKENS=$((CHAR_COUNT / 4))
+# --- TOKEN ESTIMATION --------------------------------------------------------
+# heuristic: alphanumeric runs cost ceil(len/4) tokens, every other visible
+# symbol costs 1, plus 1 per line (newline/indent). chars: bytes/4.
+est_tokens() { # $1=file  $2=extra tokens per line (line numbers)
+    if [ "$ESTIMATOR" = chars ]; then
+        echo $(( $(wc -c < "$1") / 4 ))
+    else
+        awk -v ln="${2:-0}" '{ n += 1 + ln; s = $0
+            while (match(s, /[A-Za-z0-9_]+|[^A-Za-z0-9_ \t]/)) {
+                if (substr(s, RSTART, 1) ~ /[A-Za-z0-9_]/) n += int((RLENGTH + 3) / 4); else n += 1
+                s = substr(s, RSTART + RLENGTH) } }
+            END { print n + 0 }' "$1"
+    fi
+}
 
-echo ""
-echo "✅ Done! Output saved to $OUTPUT_FILE"
-echo "📊 Estimated Token Count: ~${EST_TOKENS} tokens (VERY ROUGH ESTIMATE!)"
-if [ -n "$EXCLUDED_NOTES" ]; then
-    echo "ℹ️  Excluded from output:"
-    printf '%b\n' "$EXCLUDED_NOTES" | sed '1{/^$/d}'
+# --- FILTER ------------------------------------------------------------------
+log "🚀 Starting export to $OUTPUT_FILE..."
+list_files | sort -u > "$FILE_LIST"
+EXCLUDED_NOTES=""
+add_note() { EXCLUDED_NOTES="$EXCLUDED_NOTES
+   - $1"; }
+
+cp "$FILE_LIST" "$FILTERED"
+if [ -n "$INCLUDE" ]; then
+    : > "$RULES.inc"; RULES_BAK="$RULES"; RULES="$RULES.inc"
+    add_rule "include" "$INCLUDE"; INC_RE=$(cut -f2 "$RULES"); RULES="$RULES_BAK"
+    before=$(wc -l < "$FILTERED")
+    grep -E "$INC_RE" "$FILE_LIST" > "$FILTERED" || : > "$FILTERED"
+    n=$((before - $(wc -l < "$FILTERED")))
+    [ "$n" -gt 0 ] && add_note "$n file(s) not matching INCLUDE"
 fi
+
+while IFS="$(printf '\t')" read -r label regex; do
+    n=$(grep -cE "$regex" "$FILTERED")
+    if [ "$n" -gt 0 ]; then
+        add_note "$n $label"
+        grep -vE "$regex" "$FILTERED" > "$FILTERED.new"; mv "$FILTERED.new" "$FILTERED"
+    fi
+done < "$RULES"
+
+# --- PRE-PASS: size/type checks and optional token budget --------------------
+MAX_BYTES=$((MAX_FILESIZE_KB * 1024))
+N_LARGE=0; N_BIN=0; N_BUDGET=0
+LN_COST=0; [ "$ADD_LINE_NUMBERS" = true ] && LN_COST=2
+NEED_TOKENS=false; { [ "$DRY_RUN" = true ] || [ -n "$MAX_TOKENS" ]; } && NEED_TOKENS=true
+
+while IFS= read -r file; do
+    [ -f "$file" ] || continue
+    size=$(wc -c < "$file")
+    if [ "$size" -gt "$MAX_BYTES" ]; then
+        log "⚠️ Skipping large file: $file ($((size / 1024))KB)"; N_LARGE=$((N_LARGE + 1)); continue
+    fi
+    if ! is_text "$file"; then N_BIN=$((N_BIN + 1)); continue; fi
+    tok=0; [ "$NEED_TOKENS" = true ] && tok=$(est_tokens "$file" "$LN_COST")
+    printf '%s %s\n' "$tok" "$file" >> "$CAND"
+done < "$FILTERED"
+
+cp "$CAND" "$SELECTED"
+if [ -n "$MAX_TOKENS" ]; then
+    sort -n "$CAND" | awk -v max="$MAX_TOKENS" '{ if (used + $1 <= max) { used += $1; print } }' > "$WORK/picked"
+    # keep original order
+    awk 'NR==FNR { sub(/^[0-9]+ /, ""); keep[$0]; next } { f=$0; sub(/^[0-9]+ /, "", f); if (f in keep) print }' \
+        "$WORK/picked" "$CAND" > "$SELECTED"
+    N_BUDGET=$(( $(wc -l < "$CAND") - $(wc -l < "$SELECTED") ))
+fi
+[ "$N_LARGE" -gt 0 ] && add_note "$N_LARGE file(s) over ${MAX_FILESIZE_KB}KB"
+[ "$N_BIN" -gt 0 ] && add_note "$N_BIN non-text/binary/empty file(s)"
+[ "$N_BUDGET" -gt 0 ] && add_note "$N_BUDGET file(s) dropped to fit MAX_TOKENS=$MAX_TOKENS (largest first)"
+
+print_report() {
+    if [ -n "$EXCLUDED_NOTES" ]; then
+        log "ℹ️  Excluded from output:$EXCLUDED_NOTES"
+    fi
+}
+
+# --- DRY RUN -----------------------------------------------------------------
+if [ "$DRY_RUN" = true ]; then
+    total=0
+    while IFS= read -r line; do
+        t=${line%% *}; f=${line#* }; total=$((total + t))
+        log "📄 $f (~$t tokens)"
+    done < "$SELECTED"
+    log ""
+    log "🔍 Dry run: nothing written. ~$total tokens across $(wc -l < "$SELECTED" | tr -d ' ') file(s)."
+    print_report
+    exit 0
+fi
+
+# --- WRITE OUTPUT ------------------------------------------------------------
+{
+    echo "# Project Context for LLM"
+    echo "Generated on: $(date)"
+    echo "---"
+    echo ""
+    echo "## Directory Structure"
+    echo '```text'
+    if command -v tree >/dev/null 2>&1; then
+        tree --fromfile . < "$FILTERED"
+    else
+        echo "."
+        while IFS= read -r f; do printf '├── %s\n' "$f"; done < "$FILTERED"
+    fi
+    echo '```'
+    echo ""
+    echo "---"
+} > "$OUTPUT_FILE"
+
+while IFS= read -r line; do
+    file=${line#* }
+    log "✅ Adding: $file"
+    base=${file##*/}; ext=${base##*.}
+    [ "$ext" = "$base" ] && ext="text"
+    {
+        printf '## File: `%s`\n' "$file"
+        printf '<file path="%s">\n' "$file"
+        printf '```%s\n' "$ext"
+        if [ "$ADD_LINE_NUMBERS" = true ]; then nl -ba "$file"; else cat "$file"; fi
+        echo '```'
+        echo "</file>"
+        echo ""
+        echo "---"
+        echo ""
+    } >> "$OUTPUT_FILE"
+done < "$SELECTED"
+
+# --- SUMMARY -----------------------------------------------------------------
+if [ "$ESTIMATOR" = chars ]; then METHOD="chars/4"; else METHOD="word/symbol heuristic"; fi
+EST_TOKENS=$(est_tokens "$OUTPUT_FILE" 0)
+log ""
+log "✅ Done! Output saved to $OUTPUT_FILE"
+log "📊 Estimated Token Count: ~${EST_TOKENS} tokens ($METHOD; rough estimate!)"
+print_report
