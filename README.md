@@ -10,7 +10,7 @@ It respects your `.gitignore`, filters out "noise" (lockfiles, binaries), and in
 * **Default Excludes:** `node_modules/`, `.git/`, `.wasm`, build/cache folders (`dist`, `build`, `.next`, `__pycache__`, `vendor`, `target`, ...), lockfiles, minified/sourcemap/SVG files, and images/fonts/archives are skipped.
 * **Pretty Terminal UI:** On an interactive terminal you get a banner, colored sections and a live progress bar with spinner, file counter and current file while analyzing and writing. When output is piped or redirected, or with `NO_COLOR=1` / `--quiet`, it falls back to plain text.
 * **Settings Echo:** Each run prints every setting in effect and whether it is a default or was set in that run.
-* **Exclusion Report:** After every run GitMark prints what was excluded and why (counts per category, oversized and binary files, budget drops).
+* **Exclusion Report:** The settings header lists every default exclude pattern. After every run GitMark prints what was excluded and why: counts per category plus the matching files, with fully excluded directories collapsed to their top-level name (e.g. `node_modules/`, `web/dist/`), and oversized/binary/budget drops.
 * **Include / Exclude Globs:** `EXCLUDE="*.test.js,docs"` and `INCLUDE="src,*.md"`.
 * **Token Budget:** `MAX_TOKENS=50000` drops the largest files first until the export fits.
 * **Dry Run:** `--dry-run` shows the files and token estimate without writing anything.
@@ -43,7 +43,7 @@ You can customize GitMark's behavior by passing environment variables before the
 | Variable | Default | Description |
 | --- | --- | --- |
 | **`OUTPUT_FILE`** | `llm_context.md` | Name of the generated markdown file. |
-| **`MAX_FILESIZE_KB`** | `100` | Skip files larger than this (KB). |
+| **`MAX_FILESIZE_KB`** | `250` | Skip files larger than this (KB). |
 | **`ADD_LINE_NUMBERS`** | `false` | Add line numbers to code blocks (costs roughly 10% more tokens). |
 | **`EXCLUDE`** | *(none)* | Comma-separated globs to exclude, in addition to the defaults. |
 | **`INCLUDE`** | *(none)* | Comma-separated globs; if set, only matching files are kept. |

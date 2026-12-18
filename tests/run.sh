@@ -51,6 +51,13 @@ has "$T/set.log" 'MAX_TOKENS *999 *\[set in this run\]' "shows run-supplied sett
 has "$T/set.log" 'ADD_LINE_NUMBERS *false *\[default\]' "line numbers default off"
 hasnt llm_context.md '^1	' "no line numbers by default"
 ADD_LINE_NUMBERS=true sh "$SCRIPT" -q; has llm_context.md '^1	' "line numbers on when requested"
+echo "== exclusion report"
+mk; mkdir -p web/dist/node_modules/q; echo a > web/dist/node_modules/q/a.js
+sh "$SCRIPT" > "$T/rep.log"
+has "$T/rep.log" 'web/dist/node_modules/' "collapses excluded dir to its top-level name"
+hasnt "$T/rep.log" 'node_modules/x/i.js' "does not list files inside excluded dirs"
+has "$T/rep.log" 'Default excludes' "lists default exclude patterns"
+has "$T/rep.log" 'MAX_FILESIZE_KB *250 *\[default\]' "max file size defaults to 250"
 echo "== cli"
 sh "$SCRIPT" --version | grep -q gitmark && ok "--version" || bad "--version"
 sh "$SCRIPT" --help | grep -q Usage && ok "--help" || bad "--help"

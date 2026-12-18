@@ -1,7 +1,7 @@
 #!/bin/sh
 # GitMark - aggregate a repository into one Markdown file for LLMs.
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 
 # --- CONFIGURATION (override with environment variables) ---
 # Record which settings were supplied by the caller (before defaults are applied)
@@ -12,7 +12,7 @@ for _v in OUTPUT_FILE MAX_FILESIZE_KB ADD_LINE_NUMBERS EXCLUDE INCLUDE MAX_TOKEN
 done
 
 OUTPUT_FILE="${OUTPUT_FILE:-llm_context.md}"
-MAX_FILESIZE_KB="${MAX_FILESIZE_KB:-100}"
+MAX_FILESIZE_KB="${MAX_FILESIZE_KB:-250}"
 ADD_LINE_NUMBERS="${ADD_LINE_NUMBERS:-false}"
 EXCLUDE="${EXCLUDE:-}"                       # comma-separated globs to skip
 INCLUDE="${INCLUDE:-}"                       # comma-separated globs; if set, ONLY these are kept
@@ -37,7 +37,7 @@ Options:
   -h, --help      Show this help
 
 Environment variables:
-  OUTPUT_FILE=llm_context.md   MAX_FILESIZE_KB=100   ADD_LINE_NUMBERS=false
+  OUTPUT_FILE=llm_context.md   MAX_FILESIZE_KB=250   ADD_LINE_NUMBERS=false
   EXCLUDE=a,b/*.js             INCLUDE=src,*.md      MAX_TOKENS=50000
   NO_DEFAULT_EXCLUDES=false    DRY_RUN=false         QUIET=false
   ESTIMATOR=heuristic|chars    COMPACT=true (false = byte-for-byte file contents)
@@ -135,6 +135,19 @@ print_settings() {
         log "   $(printf '%-20s' "$_v") $(printf '%-16s' "$_val") $_tag"
     done
     log ""
+    section "Default excludes"
+    if [ "$NO_DEFAULT_EXCLUDES" = true ]; then
+        log "   ${YLW}disabled${RST} ${DIM}(NO_DEFAULT_EXCLUDES=true; only .git and the output file are skipped)${RST}"
+    else
+        log "   ${DIM}always:${RST} .git, the output file, this script"
+        while IFS='|' read -r _label _globs; do
+            log "   ${DIM}${_label}:${RST} $(printf '%s' "$_globs" | sed 's/,/, /g')"
+        done <<GROUPS
+$DEFAULT_GROUPS
+GROUPS
+        log "   ${DIM}(turn off with NO_DEFAULT_EXCLUDES=true; add more with EXCLUDE=\"a,b\")${RST}"
+    fi
+    log ""
 }
 
 human_size() {  # bytes -> KB/MB
@@ -179,13 +192,17 @@ SELF_LIST="$OUTPUT_FILE"
 [ -f "$0" ] && SELF_LIST="$SELF_LIST,$(basename "$0")"
 add_rule "output/script file(s)" "$SELF_LIST"
 add_rule "file(s) inside .git" ".git"
+# Built-in exclude groups ("label|globs"), applied unless NO_DEFAULT_EXCLUDES=true
+DEFAULT_GROUPS='file(s) inside node_modules|node_modules
+WebAssembly (.wasm) file(s)|*.wasm
+build/cache/vendor file(s)|dist,build,.next,.nuxt,__pycache__,.pytest_cache,.venv,venv,vendor,target,coverage,.DS_Store,Thumbs.db
+lockfile(s)|package-lock.json,yarn.lock,pnpm-lock.yaml,go.sum,Cargo.lock,poetry.lock,composer.lock,Gemfile.lock
+minified/sourcemap/svg file(s)|*.min.js,*.min.css,*.map,*.svg
+image/font/archive/media file(s)|*.png,*.jpg,*.jpeg,*.gif,*.ico,*.webp,*.bmp,*.pdf,*.woff,*.woff2,*.ttf,*.eot,*.otf,*.zip,*.tar,*.gz,*.tgz,*.7z,*.jar,*.mp3,*.mp4,*.mov,*.exe,*.dll,*.so,*.dylib'
 if [ "$NO_DEFAULT_EXCLUDES" != true ]; then
-    add_rule "file(s) inside node_modules" "node_modules"
-    add_rule "WebAssembly (.wasm) file(s)" "*.wasm"
-    add_rule "build/cache/vendor file(s)" "dist,build,.next,.nuxt,__pycache__,.pytest_cache,.venv,venv,vendor,target,coverage,.DS_Store,Thumbs.db"
-    add_rule "lockfile(s)" "package-lock.json,yarn.lock,pnpm-lock.yaml,go.sum,Cargo.lock,poetry.lock,composer.lock,Gemfile.lock"
-    add_rule "minified/sourcemap/svg file(s)" "*.min.js,*.min.css,*.map,*.svg"
-    add_rule "image/font/archive/media file(s)" "*.png,*.jpg,*.jpeg,*.gif,*.ico,*.webp,*.bmp,*.pdf,*.woff,*.woff2,*.ttf,*.eot,*.otf,*.zip,*.tar,*.gz,*.tgz,*.7z,*.jar,*.mp3,*.mp4,*.mov,*.exe,*.dll,*.so,*.dylib"
+    while IFS='|' read -r _label _globs; do add_rule "$_label" "$_globs"; done <<GROUPS
+$DEFAULT_GROUPS
+GROUPS
 fi
 add_rule "file(s) matching your EXCLUDE" "$EXCLUDE"
 
@@ -284,7 +301,18 @@ list_files | sort -u > "$FILE_LIST"
 okline "Found $(wc -l < "$FILE_LIST" | tr -d ' ') file(s)"
 EXCLUDED_NOTES=""
 add_note() { EXCLUDED_NOTES="$EXCLUDED_NOTES
-   - $1"; }
+   - $1${2:+
+      ↳ $2}"; }
+
+# Collapse excluded paths to the topmost excluded directory (or the file itself)
+# and join up to 12 of them on one line. Reads paths on stdin; $1 = regex.
+summarize_excluded() {
+    awk -v re="$1" '{ n = split($0, p, "/"); pre = ""
+        for (i = 1; i <= n; i++) {
+            pre = (i == 1 ? p[i] : pre "/" p[i])
+            if (pre ~ re) { print (i < n ? pre "/" : pre); next } } }' | sort -u | \
+    awk 'NR <= 12 { s = s (NR > 1 ? ", " : "") $0 } END { if (NR > 12) s = s " (+" NR - 12 " more)"; print s }'
+}
 
 cp "$FILE_LIST" "$FILTERED"
 if [ -n "$INCLUDE" ]; then
@@ -299,7 +327,7 @@ fi
 while IFS="$(printf '\t')" read -r label regex; do
     n=$(grep -cE "$regex" "$FILTERED")
     if [ "$n" -gt 0 ]; then
-        add_note "$n $label"
+        add_note "$n $label" "$(grep -E "$regex" "$FILTERED" | summarize_excluded "$regex")"
         grep -vE "$regex" "$FILTERED" > "$FILTERED.new"; mv "$FILTERED.new" "$FILTERED"
     fi
 done < "$RULES"
@@ -342,7 +370,7 @@ print_report() {
     if [ -n "$EXCLUDED_NOTES" ]; then
         log ""
         log "${BLD}${CYN}▸ Excluded from output${RST}"
-        printf '%s\n' "$EXCLUDED_NOTES" | sed '/^$/d; s/^   - /  • /' | { [ "$QUIET" = true ] || cat; }
+        printf '%s\n' "$EXCLUDED_NOTES" | sed '/^$/d; s/^   - /  • /; s/^      ↳ /      ↳ /' | { [ "$QUIET" = true ] || cat; }
     fi
 }
 
