@@ -8,6 +8,7 @@ It respects your `.gitignore`, filters out "noise" (lockfiles, binaries), and in
 
 * **Git-Aware:** Respects `.gitignore` (via `git ls-files`). Still works without git, using `find` or a pure-POSIX fallback.
 * **Default Excludes:** `node_modules/`, `.git/`, `.wasm`, build/cache folders (`dist`, `build`, `.next`, `__pycache__`, `vendor`, `target`, ...), lockfiles, minified/sourcemap/SVG files, and images/fonts/archives are skipped.
+* **Pretty Terminal UI:** On an interactive terminal you get a banner, colored sections and a live progress bar with spinner, file counter and current file while analyzing and writing. When output is piped or redirected, or with `NO_COLOR=1` / `--quiet`, it falls back to plain text.
 * **Settings Echo:** Each run prints every setting in effect and whether it is a default or was set in that run.
 * **Exclusion Report:** After every run GitMark prints what was excluded and why (counts per category, oversized and binary files, budget drops).
 * **Include / Exclude Globs:** `EXCLUDE="*.test.js,docs"` and `INCLUDE="src,*.md"`.

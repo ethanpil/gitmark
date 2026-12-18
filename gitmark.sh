@@ -58,17 +58,91 @@ done
 
 log() { [ "$QUIET" = true ] || printf '%s\n' "$*"; }
 
+# --- UI: colors, banner, progress bar -----------------------------------------
+# Animation and color are used only on an interactive terminal (and never with
+# --quiet). When output is piped or redirected, plain text is printed instead.
+FANCY=false; [ -t 1 ] && [ "$QUIET" != true ] && [ "${TERM:-}" != dumb ] && FANCY=true
+if [ "$FANCY" = true ] && [ -z "${NO_COLOR:-}" ]; then
+    ESC=$(printf '\033')
+    RST="$ESC[0m"; BLD="$ESC[1m"; DIM="$ESC[2m"; RED="$ESC[31m"; GRN="$ESC[32m"
+    YLW="$ESC[33m"; CYN="$ESC[36m"; MAG="$ESC[35m"
+else
+    RST=""; BLD=""; DIM=""; RED=""; GRN=""; YLW=""; CYN=""; MAG=""
+fi
+CLR=""; [ "$FANCY" = true ] && CLR=$(printf '\033[K')
+WARN_LOG=""; PROG_LABEL=""; PROG_TOTAL=0; PROG_N=0
+
+banner() {
+    [ "$QUIET" = true ] && return
+    if [ "$FANCY" = true ]; then
+        printf '%s\n' "${CYN}${BLD}  ╭──────────────────────────────────────╮${RST}"
+        _pad=$((38 - 2 - 11 - ${#VERSION}))
+        printf '%s\n' "${CYN}${BLD}  │${RST}  ${MAG}${BLD}◆ GitMark${RST} ${DIM}v$VERSION${RST}$(printf '%*s' "$_pad" '')${CYN}${BLD}│${RST}"
+        printf '%s\n' "${CYN}${BLD}  │${RST}  ${DIM}repo → one markdown file, for LLMs${RST}  ${CYN}${BLD}│${RST}"
+        printf '%s\n\n' "${CYN}${BLD}  ╰──────────────────────────────────────╯${RST}"
+    else
+        printf 'GitMark %s\n\n' "$VERSION"
+    fi
+}
+
+section() { log "${BLD}${CYN}▸ $1${RST}"; }
+okline()  { log "  ${GRN}✔${RST} $1"; }
+warn() {  # shown immediately on plain output; held until the bar finishes on a terminal
+    if [ "$FANCY" = true ] && [ "$PROG_TOTAL" -gt 0 ]; then WARN_LOG="$WARN_LOG
+  ${YLW}⚠${RST} $1"
+    else log "  ${YLW}⚠${RST} $1"; fi
+}
+
+spin_frame() {
+    case $(( $1 % 10 )) in
+        0) printf '⠋';; 1) printf '⠙';; 2) printf '⠹';; 3) printf '⠸';; 4) printf '⠼';;
+        5) printf '⠴';; 6) printf '⠦';; 7) printf '⠧';; 8) printf '⠇';; *) printf '⠏';;
+    esac
+}
+
+progress_start() { PROG_LABEL="$1"; PROG_TOTAL="$2"; PROG_N=0; WARN_LOG=""; }
+progress_tick() {  # $1 = current item label
+    PROG_N=$((PROG_N + 1))
+    [ "$FANCY" = true ] || return 0
+    [ "$PROG_TOTAL" -gt 0 ] || return 0
+    pct=$((PROG_N * 100 / PROG_TOTAL)); filled=$((pct * 24 / 100)); bar=""; i=0
+    while [ $i -lt 24 ]; do
+        if [ $i -lt $filled ]; then bar="$bar█"; else bar="$bar░"; fi
+        i=$((i + 1))
+    done
+    printf '\r%s  %s%s%s %-10s %s%s%s %3d%% %s%d/%d%s %s%.32s%s' "$CLR" "$CYN" "$(spin_frame "$PROG_N")" "$RST" \
+        "$PROG_LABEL" "$GRN" "$bar" "$RST" "$pct" "$DIM" "$PROG_N" "$PROG_TOTAL" "$RST" "$DIM" "$1" "$RST"
+}
+progress_end() {
+    if [ "$FANCY" = true ] && [ "$PROG_TOTAL" -gt 0 ]; then
+        printf '\r%s' "$CLR"
+        okline "$PROG_LABEL ${DIM}($PROG_TOTAL file(s))${RST}"
+        [ -n "$WARN_LOG" ] && printf '%s\n' "$WARN_LOG"
+    fi
+    WARN_LOG=""; PROG_TOTAL=0
+}
+
 print_settings() {
-    log "⚙️  Settings:"
+    section "Settings"
     for _v in OUTPUT_FILE MAX_FILESIZE_KB ADD_LINE_NUMBERS COMPACT EXCLUDE INCLUDE MAX_TOKENS \
               NO_DEFAULT_EXCLUDES ESTIMATOR DRY_RUN QUIET; do
         eval "_val=\$$_v"
-        case "$SET_VARS" in *" $_v "*) _src="set in this run" ;; *) _src="default" ;; esac
         [ -n "$_val" ] || _val="(none)"
-        log "   $(printf '%-20s' "$_v") $(printf '%-16s' "$_val") [$_src]"
+        case "$SET_VARS" in
+            *" $_v "*) _tag="${YLW}${BLD}[set in this run]${RST}" ;;
+            *) _tag="${DIM}[default]${RST}" ;;
+        esac
+        log "   $(printf '%-20s' "$_v") $(printf '%-16s' "$_val") $_tag"
     done
     log ""
 }
+
+human_size() {  # bytes -> KB/MB
+    if [ "$1" -ge 1048576 ]; then echo "$(($1 / 1048576)).$(($1 % 1048576 * 10 / 1048576)) MB"
+    elif [ "$1" -ge 1024 ]; then echo "$(($1 / 1024)).$(($1 % 1024 * 10 / 1024)) KB"
+    else echo "$1 B"; fi
+}
+START_TS=$(date +%s)
 
 WORK="$(mktemp -d 2>/dev/null || mktemp -d -t gitmark)" || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -119,7 +193,7 @@ add_rule "file(s) matching your EXCLUDE" "$EXCLUDE"
 IS_GIT_REPO=true
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     IS_GIT_REPO=false
-    log "⚠️ Not a git repository. Running without .gitignore rules."
+    NOT_GIT_NOTE=1
 fi
 
 _list_files_recursive() {
@@ -202,9 +276,12 @@ compact_tree() {
 }
 
 # --- FILTER ------------------------------------------------------------------
+banner
 print_settings
-log "🚀 Starting export to $OUTPUT_FILE..."
+section "Scanning"
+[ -n "${NOT_GIT_NOTE:-}" ] && warn "Not a git repository: running without .gitignore rules."
 list_files | sort -u > "$FILE_LIST"
+okline "Found $(wc -l < "$FILE_LIST" | tr -d ' ') file(s)"
 EXCLUDED_NOTES=""
 add_note() { EXCLUDED_NOTES="$EXCLUDED_NOTES
    - $1"; }
@@ -226,6 +303,7 @@ while IFS="$(printf '\t')" read -r label regex; do
         grep -vE "$regex" "$FILTERED" > "$FILTERED.new"; mv "$FILTERED.new" "$FILTERED"
     fi
 done < "$RULES"
+okline "Applied filters ${DIM}→ $(wc -l < "$FILTERED" | tr -d ' ') file(s) remain${RST}"
 
 # --- PRE-PASS: size/type checks and optional token budget --------------------
 MAX_BYTES=$((MAX_FILESIZE_KB * 1024))
@@ -233,16 +311,20 @@ N_LARGE=0; N_BIN=0; N_BUDGET=0
 LN_COST=0; [ "$ADD_LINE_NUMBERS" = true ] && LN_COST=1.5
 NEED_TOKENS=false; { [ "$DRY_RUN" = true ] || [ -n "$MAX_TOKENS" ]; } && NEED_TOKENS=true
 
+section "Analyzing"
+progress_start "Analyzing" "$(wc -l < "$FILTERED" | tr -d ' ')"
 while IFS= read -r file; do
+    progress_tick "$file"
     [ -f "$file" ] || continue
     size=$(wc -c < "$file")
     if [ "$size" -gt "$MAX_BYTES" ]; then
-        log "⚠️ Skipping large file: $file ($((size / 1024))KB)"; N_LARGE=$((N_LARGE + 1)); continue
+        warn "Skipping large file: $file ($((size / 1024))KB)"; N_LARGE=$((N_LARGE + 1)); continue
     fi
     if ! is_text "$file"; then N_BIN=$((N_BIN + 1)); continue; fi
     tok=0; [ "$NEED_TOKENS" = true ] && tok=$(est_tokens "$file" "$LN_COST")
     printf '%s %s\n' "$tok" "$file" >> "$CAND"
 done < "$FILTERED"
+progress_end
 
 cp "$CAND" "$SELECTED"
 if [ -n "$MAX_TOKENS" ]; then
@@ -258,7 +340,9 @@ fi
 
 print_report() {
     if [ -n "$EXCLUDED_NOTES" ]; then
-        log "ℹ️  Excluded from output:$EXCLUDED_NOTES"
+        log ""
+        log "${BLD}${CYN}▸ Excluded from output${RST}"
+        printf '%s\n' "$EXCLUDED_NOTES" | sed '/^$/d; s/^   - /  • /' | { [ "$QUIET" = true ] || cat; }
     fi
 }
 
@@ -267,10 +351,10 @@ if [ "$DRY_RUN" = true ]; then
     total=0
     while IFS= read -r line; do
         t=${line%% *}; f=${line#* }; total=$((total + t))
-        log "📄 $f (~$t tokens)"
+        log "  ${DIM}•${RST} $f ${DIM}(~$t tokens)${RST}"
     done < "$SELECTED"
     log ""
-    log "🔍 Dry run: nothing written. ~$total tokens across $(wc -l < "$SELECTED" | tr -d ' ') file(s)."
+    log "${YLW}${BLD}Dry run:${RST} nothing written. ~$total tokens across $(wc -l < "$SELECTED" | tr -d ' ') file(s)."
     print_report
     exit 0
 fi
@@ -289,9 +373,12 @@ fi
 } > "$OUTPUT_FILE"
 
 SEEN="$WORK/seen"; : > "$SEEN"; N_DUP=0
+log ""
+section "Writing"
+if [ "$FANCY" = true ]; then progress_start "Writing" "$(wc -l < "$SELECTED" | tr -d ' ')"; fi
 while IFS= read -r line; do
     file=${line#* }
-    log "✅ Adding: $file"
+    if [ "$FANCY" = true ]; then progress_tick "$file"; else log "  ${GRN}+${RST} $file"; fi
     base=${file##*/}; ext=${base##*.}
     [ "$ext" = "$base" ] && ext="text"
     dup=""
@@ -318,12 +405,17 @@ while IFS= read -r line; do
         echo ""
     } >> "$OUTPUT_FILE"
 done < "$SELECTED"
+progress_end
 [ "$N_DUP" -gt 0 ] && add_note "$N_DUP file(s) with duplicate content (referenced, not repeated)"
 
 # --- SUMMARY -----------------------------------------------------------------
 if [ "$ESTIMATOR" = chars ]; then METHOD="chars/4"; else METHOD="calibrated heuristic, +/-10-15%"; fi
 EST_TOKENS=$(est_tokens "$OUTPUT_FILE" 0)
+ELAPSED=$(( $(date +%s) - START_TS ))
+OUT_BYTES=$(wc -c < "$OUTPUT_FILE")
+N_FILES=$(wc -l < "$SELECTED" | tr -d ' ')
 log ""
-log "✅ Done! Output saved to $OUTPUT_FILE"
-log "📊 Estimated Token Count: ~${EST_TOKENS} tokens ($METHOD; rough estimate!)"
+log "${GRN}${BLD}✔ Done${RST} in ${ELAPSED}s"
+log "   ${BLD}Output${RST}   $OUTPUT_FILE ${DIM}($(human_size "$OUT_BYTES"), $N_FILES file(s))${RST}"
+log "   ${BLD}Tokens${RST}   ~${EST_TOKENS} ${DIM}($METHOD; rough estimate)${RST}"
 print_report
